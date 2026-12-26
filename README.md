@@ -299,3 +299,10 @@ bootstrap replays them from the outbox. `GET/PUT/DELETE /v1/profiles/{id}/hidden
 and undoes it; Core drops hidden titles from every recommendation response at once, fallback included; real changes
 are limited to 60 per account in 10 minutes. `infra/smoke/check-analytics-ra06.ps1` checks the flow through the real
 Kafka topic.
+
+RA06.3 adds `GET /v1/profiles/{id}/recommendations/blended`, one list of what the profile left unfinished and what it
+could discover. See [blended recommendations](docs/analytics-blended-recommendations-ra06-3.md). Core gives unfinished
+titles, from its own history and with the point to resume, at most 30% of the requested places and spreads them among
+Analytics' personal titles; places one group cannot fill go to the other, and nothing else pads the list. A series counts
+once, with its latest unfinished playable episode. Titles the profile hid, can resume or has finished are never offered
+as discoveries. If Analytics fails, continue watching stays and discovery falls back to Core's newest titles.

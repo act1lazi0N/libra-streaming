@@ -57,13 +57,13 @@ Maven does not load `.env`. Set process environment explicitly for host runs;
 use secret injection and a separate deployment configuration outside local Compose.
 Never use shell evaluation to load an untrusted `.env` file.
 
-Flyway applies V1–V8 on startup and validates checksums. Hibernate validates the
+Flyway applies V1–V10 on startup and validates checksums. Hibernate validates the
 schema; Flyway clean is disabled. Back up and restore each service database
 separately. Changing the workstation PostgreSQL password after its data volume
 was initialized does not recreate roles or update existing passwords.
 
 Kafka topics: `core.catalog.v1`, `core.profiles.v1`, `core.playback.v1`,
-`media.assets.v1`, and `media.assets.v1.DLT`. Provision matching partition counts
+`core.engagement.v1`, `media.assets.v1`, and `media.assets.v1.DLT`. Provision matching partition counts
 for Media and its DLT. Configure Spring Kafka TLS/SASL properties and broker ACLs
 for deployment; HTTP service JWTs do not authenticate Kafka. See
 [delivery/replay operations](core-integration-operations.md).
