@@ -60,6 +60,16 @@ public final class AnalyticsModels {
     public record RecommendationList(Source source, Failure reason, String list, String algorithmVersion,
             Instant updatedAt, List<ListItem> items) {}
     public record ListItem(PublicView content, Reason reason) {}
+
+    // Core's blended list (core-analytics.v1 1.4.0, RA06.3).
+    public enum Group { CONTINUE_WATCHING, DISCOVERY }
+    /** {@code source}, {@code reason}, {@code algorithmVersion} and {@code updatedAt} describe the discovery titles. */
+    public record BlendedRecommendations(Source source, Failure reason, String blendVersion, String algorithmVersion,
+            Instant updatedAt, List<BlendedItem> items) {}
+    /** {@code reason} belongs to a discovery title, {@code resume} to a continue-watching one; the other is null. */
+    public record BlendedItem(PublicView content, Group group, Reason reason, Resume resume) {}
+    /** What to play: the movie itself or the series' episode. Admission still decides the right and the position. */
+    public record Resume(UUID contentId, String title, long positionMs, long durationMs, Instant updatedAt) {}
     public record Result<T>(T value, Failure failure) {
         public static <T> Result<T> failed(Failure failure) { return new Result<>(null, failure); }
     }

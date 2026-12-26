@@ -1,7 +1,8 @@
-"""RA06.1-RA06.2 on the real stack: watchlist and "not interested" changes go from Core's API through the outbox, the
+"""RA06.1-RA06.3 on the real stack: watchlist and "not interested" changes go from Core's API through the outbox, the
 real Kafka topic core.engagement.v1 and Analytics' consumer into its projection, Analytics' bootstrap replays the
-topic from Core, and Core filters a hidden title out of its recommendations at once. Reads the RA03 seed file for a
-Premium viewer with two profiles. Never prints credentials, cookies, tokens or bodies."""
+topic from Core, and Core filters a hidden title out of its recommendations at once. Then real playback progress makes
+titles unfinished and finished, and Core blends them with Analytics' titles, Analytics stopped included. Reads the RA03
+seed file for a Premium viewer with two profiles. Never prints credentials, cookies, tokens or bodies."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -9,12 +10,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import time
 
 from core_http import require, wait_until
 from media_m29_http import Viewer
 
-ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = r"http://127\.0\.0\.1:[0-9]+"
 UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CHECKS = []
@@ -41,6 +40,10 @@ class Stack:
         require(result.returncode == 0, "Disposable database query failed (output withheld)")
         return [line.split("|") for line in result.stdout.strip().splitlines() if line]
 
+    def stop(self, service):
+        result = subprocess.run([*self.compose, "stop", "--timeout", "10", service], capture_output=True, timeout=90)
+        require(result.returncode == 0, f"Could not stop {service}")
+
 
 def personal(viewer, profile):
     value, _ = viewer.core("GET", f"/profiles/{profile}/recommendations/lists/personal?limit=20")
@@ -50,6 +53,73 @@ def personal(viewer, profile):
 def ids(listing):
     """Content IDs of a V2 list, whose items are {content, reason}."""
     return [item["content"]["id"] for item in listing["items"]]
+
+
+def blended(viewer, profile):
+    value, _ = viewer.core("GET", f"/profiles/{profile}/recommendations/blended?limit=12")
+    return value
+
+
+def places(listing):
+    """(content ID, group, ID to resume) of a blended list, in order."""
+    return [(item["content"]["id"], item["group"], (item["resume"] or {}).get("contentId")) for item in listing["items"]]
+
+
+def watch(viewer, profile, content, position):
+    """One admission and one accepted report through the public API. Returns the session and its duration."""
+    session, _ = viewer.core("POST", "/playback/sessions", status=201, body={"profileId": profile, "contentId": content})
+    report(viewer, session, 1, position)
+    return session
+
+
+def report(viewer, session, sequence, position):
+    result, _ = viewer.core("POST", f"/playback/sessions/{session['sessionId']}/progress", body={
+        "sequence": sequence, "positionMs": position, "playedMs": 0, "state": "PAUSED"})
+    require(result["accepted"] is True, "Core did not accept the progress report")
+
+
+def check_blend(stack, viewer, profile, contents):
+    """RA06.3 with the seed's three titles: a free movie, a Premium movie and a series of two episodes."""
+    movie, premium, series, episode = (contents[key]["id"] for key in ("free_movie", "premium_movie", "series", "episode_1"))
+    before = blended(viewer, profile)
+    require(before["source"] == "ANALYTICS" and before["blendVersion"] == "blend-v1"
+            and [place[1] for place in places(before)] == ["DISCOVERY"] * 3
+            and ids(before) == ids(personal(viewer, profile)),
+            "Without history the blended list must be Analytics' personal list")
+    passed("Blend: with nothing unfinished the list is Analytics' personal list, in its order")
+
+    session = watch(viewer, profile, movie, 10_000)
+    watch(viewer, profile, episode, 5_000)
+    require(places(blended(viewer, profile)) == [(series, "CONTINUE_WATCHING", episode), (movie, "CONTINUE_WATCHING", movie),
+                                                 (premium, "DISCOVERY", None)],
+            "Two unfinished titles and the one left to discover must share the list")
+    passed("Blend: real playback made a movie and a series (by its episode) resumable; one title was left to discover, "
+           "and nothing padded the list to twelve")
+
+    report(viewer, session, 2, session["durationMs"])
+    after = blended(viewer, profile)
+    require(places(after) == [(series, "CONTINUE_WATCHING", episode), (premium, "DISCOVERY", None)],
+            "A finished movie must leave both groups in the next response")
+    passed("Blend: the movie finished in Core left both groups in the next response, without waiting for Analytics")
+
+    viewer.core("PUT", f"/profiles/{profile}/hidden-titles/{series}", status=204)
+    require(places(blended(viewer, profile)) == [(premium, "DISCOVERY", None)],
+            "A hidden title must leave continue watching in the blended list too")
+    viewer.core("DELETE", f"/profiles/{profile}/hidden-titles/{series}", status=204)
+    wait_until(lambda: movie not in ids(personal(viewer, profile)), "Analytics never learnt that the movie was finished",
+               seconds=120)
+    require(places(blended(viewer, profile)) == places(after), "The undo must bring the same list back")
+    passed("Blend: hiding the unfinished series removed it at once and the undo restored it; Analytics then agreed that "
+           "the movie is finished")
+
+    stack.stop("recommendation-analytics")
+    down = blended(viewer, profile)
+    require(down["source"] == "FALLBACK" and down["reason"] == "UNAVAILABLE" and places(down) == places(after)
+            and down["items"][0]["resume"] == after["items"][0]["resume"]
+            and down["items"][1]["reason"] == "NEWLY_PUBLISHED",
+            "Continue watching must survive an Analytics outage beside Core's own newest titles")
+    passed("Blend: with Analytics stopped, continue watching kept its place and resume point; discovery fell back to "
+           "Core's newest titles without the finished movie")
 
 
 def main():
@@ -142,6 +212,8 @@ def main():
     parked = stack.sql("libra_recommendation", "SELECT count(*) FROM dead_letters WHERE source_topic = 'core.engagement.v1'")
     require(int(received[0][0]) >= 6 and parked == [["0"]], "Engagement events must be received once each and none parked")
     passed(f"Receipts: {received[0][0]} engagement events processed, none parked")
+
+    check_blend(stack, viewer, first, seed["contents"])  # Last: it stops Analytics.
 
     args.evidence.parent.mkdir(parents=True, exist_ok=True)
     evidence = {"result": "ANALYTICS_RA06_PASS", "runId": os.environ.get("LIBRA_RA03_RUN_ID") or None,

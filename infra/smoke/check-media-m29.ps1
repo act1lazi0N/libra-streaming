@@ -33,7 +33,8 @@ $compose = @('compose', '--project-name', $project, '--profile', 'full', '--env-
 # which read the qualified view the RA03 player produced. -Milestone RA05 (check-web-ra05.ps1) adds e2e/ra05, the
 # recommendation lists, after both. -Milestone RA06 (check-analytics-ra06.ps1) builds the same stack and seed with the
 # Analytics bootstrap (Analytics->Core) enabled, then runs infra/smoke/analytics_ra06_engagement.py instead of the
-# browser: watchlist and "not interested" changes through Core, the real core.engagement.v1 topic and Analytics.
+# browser: watchlist and "not interested" changes through Core, the real core.engagement.v1 topic and Analytics, and
+# the blended list.
 $ra06 = $Milestone -eq 'RA06'
 $ra05 = $Milestone -eq 'RA05'
 $ra04 = $Milestone -in @('RA04', 'RA05')

@@ -4,6 +4,7 @@ import com.libra.streaming.core.history.domain.ResumeState;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 public final class HistoryUseCase {
@@ -37,6 +38,12 @@ public final class HistoryUseCase {
         requireOwned(accountId, profileId);
         store.clear(profileId, contentId);
     }
+
+    public List<HistoryOperations.UnfinishedTitle> unfinishedTitles(UUID profileId) {
+        return store.unfinishedTitles(profileId);
+    }
+
+    public Set<UUID> finishedTitles(UUID profileId) { return store.finishedTitles(profileId); }
 
     private void requireOwned(UUID accountId, UUID profileId) {
         if (!store.owned(accountId, profileId)) { throw new Failure("NOT_FOUND"); }

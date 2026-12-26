@@ -43,6 +43,18 @@ public class AnalyticsReadService {
             throw DomainException.invalid();
         }
         access.profileAndSeed(actor, profileId, seed);
+        return access.projectList(actor, profileId, list, limit, analyticsList(actor, profileId, list, seed, correlationId));
+    }
+    /** RA06.3: continue watching from Core's history and discovery from Analytics' PERSONAL list, in one list. */
+    public BlendedRecommendations blendedRecommendations(IdentityPrincipal actor, UUID profileId, int limit,
+            UUID correlationId) {
+        if (limit < 1 || limit > 20) { throw DomainException.invalid(); }
+        access.profile(actor, profileId);
+        return access.projectBlend(actor, profileId, limit,
+                analyticsList(actor, profileId, ListKind.PERSONAL, null, correlationId));
+    }
+    private Result<RecommendationListResponse> analyticsList(IdentityPrincipal actor, UUID profileId, ListKind list,
+            UUID seed, UUID correlationId) {
         var query = new RecommendationListQuery(actor.accountId(), profileId, list, seed, 100);
         var result = client.recommendationList(query, correlationId);
         if (result.failure() == null) {
@@ -53,7 +65,7 @@ public class AnalyticsReadService {
                 result = Result.failed(Failure.STALE);
             }
         }
-        return access.projectList(actor, profileId, list, limit, result);
+        return result;
     }
     public Statistics statistics(IdentityPrincipal actor, LocalDate from, LocalDate to, UUID correlationId) {
         access.administrator(actor);

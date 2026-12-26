@@ -1,11 +1,14 @@
 package com.libra.streaming.core.history.infrastructure;
 
 import com.libra.streaming.core.history.application.HistoryOperations.HistoryView;
+import com.libra.streaming.core.history.application.HistoryOperations.UnfinishedTitle;
 import com.libra.streaming.core.history.application.HistoryStore;
 import com.libra.streaming.core.history.domain.ResumeState;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -77,5 +80,53 @@ public class JdbcHistoryStore implements HistoryStore {
                     profileId, contentId);
             jdbc.update("DELETE FROM watch_history WHERE profile_id = ? AND content_id = ?", profileId, contentId);
         }
+    }
+
+    @Override
+    public List<UnfinishedTitle> unfinishedTitles(UUID profileId) {
+        // Filtered before it is grouped: an episode that cannot be resumed now gives way to the series' next latest one.
+        return jdbc.query("""
+                SELECT * FROM (
+                    SELECT DISTINCT ON (title_id) COALESCE(series.id, item.id) AS title_id, h.content_id,
+                        r.metadata->>'title' AS title, h.position_ms, h.duration_ms, h.updated_at
+                    FROM watch_history h
+                    JOIN catalog_contents item ON item.id = h.content_id
+                    JOIN catalog_revisions r ON r.content_id = item.id AND r.revision = item.published_revision
+                    JOIN catalog_media_bindings b ON b.id = item.active_binding AND b.state = 'READY'
+                    LEFT JOIN catalog_contents season ON season.id = item.parent_id
+                    LEFT JOIN catalog_contents series ON series.id = season.parent_id
+                    WHERE h.profile_id = ? AND h.completed = FALSE AND h.position_ms > 0
+                        AND (item.kind = 'MOVIE' OR (item.kind = 'EPISODE' AND season.published_revision IS NOT NULL
+                            AND series.published_revision IS NOT NULL))
+                    ORDER BY title_id, h.updated_at DESC, h.content_id
+                ) latest
+                ORDER BY updated_at DESC, title_id
+                """, (rs, row) -> new UnfinishedTitle(rs.getObject("title_id", UUID.class),
+                        rs.getObject("content_id", UUID.class), rs.getString("title"), rs.getLong("position_ms"),
+                        rs.getLong("duration_ms"), rs.getTimestamp("updated_at").toInstant()), profileId);
+    }
+
+    @Override
+    public Set<UUID> finishedTitles(UUID profileId) {
+        // Analytics' completion rule (RA05.2) on Core's own history, which is ahead of any event.
+        return new HashSet<>(jdbc.queryForList("""
+                WITH finished AS (
+                    SELECT item.id, item.kind, item.parent_id
+                    FROM watch_history h JOIN catalog_contents item ON item.id = h.content_id
+                    WHERE h.profile_id = ? AND h.completed
+                )
+                SELECT id FROM finished WHERE kind = 'MOVIE'
+                UNION ALL
+                SELECT series.id FROM catalog_contents series
+                WHERE series.id IN (SELECT season.parent_id FROM finished
+                        JOIN catalog_contents season ON season.id = finished.parent_id WHERE finished.kind = 'EPISODE')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM catalog_contents season
+                        JOIN catalog_contents episode ON episode.parent_id = season.id
+                        JOIN catalog_media_bindings b ON b.id = episode.active_binding AND b.state = 'READY'
+                        WHERE season.parent_id = series.id AND season.published_revision IS NOT NULL
+                            AND episode.published_revision IS NOT NULL
+                            AND episode.id NOT IN (SELECT id FROM finished))
+                """, UUID.class, profileId));
     }
 }

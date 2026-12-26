@@ -74,7 +74,7 @@ libra:
     dead-letters:
       redrive-on-startup: ${ANALYTICS_DEAD_LETTERS_REDRIVE_ON_STARTUP:false}
     consumers:
-      # The three Core topic consumers and the dead-letter capture consumer.
+      # The four Core topic consumers and the dead-letter capture consumer.
       enabled: ${ANALYTICS_CONSUMERS_ENABLED:true}
     freshness:
       checkpoints:

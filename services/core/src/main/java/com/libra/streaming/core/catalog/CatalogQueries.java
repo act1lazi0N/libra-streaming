@@ -3,6 +3,7 @@ package com.libra.streaming.core.catalog;
 import com.libra.streaming.core.api.DomainException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -85,12 +86,13 @@ public class CatalogQueries {
         return ids.stream().distinct().filter(byId::containsKey).limit(limit).map(byId::get).toList();
     }
 
-    /** RA06.2: the newest recommendable titles less those {@code profileId} marked "not interested". */
-    public List<PublicView> newestRecommendable(int limit, UUID profileId) {
+    /** The newest recommendable titles less {@code excluded}, such as those a profile marked "not interested". */
+    public List<PublicView> newestRecommendable(int limit, Set<UUID> excluded) {
         CatalogService.page(limit, 0);
-        java.util.Objects.requireNonNull(profileId, "profileId");
-        return jdbc.query(PUBLIC + RECOMMENDABLE
-                + " AND NOT EXISTS (SELECT 1 FROM hidden_titles h WHERE h.profile_id = ? AND h.content_id = c.id)"
-                + " ORDER BY c.published_at DESC, c.id LIMIT ?", view, profileId, limit);
+        return jdbc.query(PUBLIC + RECOMMENDABLE + " AND c.id <> ALL (?) ORDER BY c.published_at DESC, c.id LIMIT ?",
+                statement -> {
+                    statement.setArray(1, statement.getConnection().createArrayOf("uuid", excluded.toArray()));
+                    statement.setInt(2, limit);
+                }, view);
     }
 }

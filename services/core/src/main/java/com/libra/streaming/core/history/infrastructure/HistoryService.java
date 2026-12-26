@@ -6,6 +6,7 @@ import com.libra.streaming.core.identity.IdentityAccess;
 import com.libra.streaming.core.identity.IdentityPrincipal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -48,4 +49,13 @@ public class HistoryService implements HistoryOperations {
         IdentityPrincipal current = access.lockCurrent(actor, false);
         useCase.clear(current.accountId(), profileId, contentId);
     }
+
+    /** Caller holds the account lock and has checked that the account owns the profile; so for the next method. */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<UnfinishedTitle> unfinishedTitles(UUID profileId) { return useCase.unfinishedTitles(profileId); }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Set<UUID> finishedTitles(UUID profileId) { return useCase.finishedTitles(profileId); }
 }

@@ -3,12 +3,16 @@ package com.libra.streaming.core.integration.analytics;
 import com.libra.streaming.core.api.DomainException;
 import com.libra.streaming.core.catalog.CatalogModels.Kind;
 import com.libra.streaming.core.catalog.CatalogQueries;
+import com.libra.streaming.core.history.application.HistoryOperations;
 import com.libra.streaming.core.identity.IdentityAccess;
 import com.libra.streaming.core.identity.IdentityPrincipal;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -21,8 +25,9 @@ public class AnalyticsReadAccess {
     private final IdentityAccess access;
     private final JdbcTemplate jdbc;
     private final CatalogQueries catalog;
-    public AnalyticsReadAccess(IdentityAccess access, JdbcTemplate jdbc, CatalogQueries catalog) {
-        this.access = access; this.jdbc = jdbc; this.catalog = catalog;
+    private final HistoryOperations history;
+    public AnalyticsReadAccess(IdentityAccess access, JdbcTemplate jdbc, CatalogQueries catalog, HistoryOperations history) {
+        this.access = access; this.jdbc = jdbc; this.catalog = catalog; this.history = history;
     }
     @Transactional
     public void profile(IdentityPrincipal actor, UUID profileId) { requireProfile(actor, profileId); }
@@ -76,6 +81,7 @@ public class AnalyticsReadAccess {
             Result<RecommendationListResponse> response) {
         requireProfile(actor, profileId);
         String name = list.name().toLowerCase(java.util.Locale.ROOT);
+        var hidden = hiddenTitles(profileId);
         Failure reason = response.failure();
         if (reason == null) {
             var value = response.value();
@@ -83,22 +89,62 @@ public class AnalyticsReadAccess {
                 return new RecommendationList(Source.ANALYTICS, null, name, value.algorithmVersion(), value.updatedAt(),
                         List.of());
             }
-            var reasons = new HashMap<UUID, Reason>();
-            value.items().forEach(item -> reasons.put(item.contentId(), item.reason()));
-            var hidden = hiddenTitles(profileId);
-            var visible = catalog.recommendedCandidates(value.items().stream().map(RecommendedTitle::contentId)
-                    .filter(id -> !hidden.contains(id)).toList(), limit);
+            var visible = visible(value, hidden, limit);
             if (!visible.isEmpty()) {
                 return new RecommendationList(Source.ANALYTICS, null, name, value.algorithmVersion(), value.updatedAt(),
-                        visible.stream().map(view -> new ListItem(view, reasons.get(view.id()))).toList());
+                        visible);
             }
             reason = Failure.NO_VISIBLE_CANDIDATES;
         }
         List<ListItem> fallback = list == ListKind.PERSONAL || list == ListKind.NEW
-                ? catalog.newestRecommendable(limit, profileId).stream()
-                        .map(view -> new ListItem(view, Reason.NEWLY_PUBLISHED)).toList()
-                : List.of();
+                ? newest(hidden, limit) : List.of();
         return new RecommendationList(Source.FALLBACK, reason, name, null, null, fallback);
+    }
+    /**
+     * RA06.3: the profile's unfinished titles and discovery titles in one list, shared out by {@link BlendRules}.
+     * Unfinished titles come from Core's history alone, so Analytics being down does not touch them. Discovery is
+     * Analytics' PERSONAL answer or, as for that list, Core's newest titles, less every title the profile hid, can
+     * resume or has finished: a title is in one group only, and one just finished does not come back as a discovery.
+     */
+    @Transactional
+    public BlendedRecommendations projectBlend(IdentityPrincipal actor, UUID profileId, int limit,
+            Result<RecommendationListResponse> response) {
+        requireProfile(actor, profileId);
+        var hidden = hiddenTitles(profileId);
+        var resumes = new LinkedHashMap<UUID, Resume>();
+        for (var title : history.unfinishedTitles(profileId)) {
+            if (!hidden.contains(title.titleId())) {
+                resumes.put(title.titleId(), new Resume(title.contentId(), title.title(), title.positionMs(),
+                        title.durationMs(), title.updatedAt()));
+            }
+        }
+        var unfinished = catalog.recommendedCandidates(resumes.keySet().stream().limit(limit).toList(), limit).stream()
+                .map(view -> new BlendedItem(view, Group.CONTINUE_WATCHING, null, resumes.get(view.id()))).toList();
+        var excluded = new HashSet<>(hidden);
+        excluded.addAll(resumes.keySet());
+        excluded.addAll(history.finishedTitles(profileId));
+        Failure reason = response.failure();
+        var discovery = reason == null ? visible(response.value(), excluded, limit) : List.<ListItem>of();
+        if (reason == null && discovery.isEmpty()) { reason = Failure.NO_VISIBLE_CANDIDATES; }
+        if (reason != null) { discovery = newest(excluded, limit); }
+        var items = BlendRules.blend(unfinished, discovery.stream()
+                .map(item -> new BlendedItem(item.content(), Group.DISCOVERY, item.reason(), null)).toList(), limit);
+        return reason == null
+                ? new BlendedRecommendations(Source.ANALYTICS, null, BlendRules.VERSION,
+                        response.value().algorithmVersion(), response.value().updatedAt(), items)
+                : new BlendedRecommendations(Source.FALLBACK, reason, BlendRules.VERSION, null, null, items);
+    }
+    /** Analytics' titles Core can show, in Analytics' order and with its reasons, less {@code excluded}. */
+    private List<ListItem> visible(RecommendationListResponse value, Set<UUID> excluded, int limit) {
+        var reasons = new HashMap<UUID, Reason>();
+        value.items().forEach(item -> reasons.put(item.contentId(), item.reason()));
+        return catalog.recommendedCandidates(value.items().stream().map(RecommendedTitle::contentId)
+                        .filter(id -> !excluded.contains(id)).toList(), limit).stream()
+                .map(view -> new ListItem(view, reasons.get(view.id()))).toList();
+    }
+    private List<ListItem> newest(Set<UUID> excluded, int limit) {
+        return catalog.newestRecommendable(limit, excluded).stream()
+                .map(view -> new ListItem(view, Reason.NEWLY_PUBLISHED)).toList();
     }
     @Transactional
     public Recommendations project(IdentityPrincipal actor, UUID profileId, int limit, Result<CandidateResponse> response) {
@@ -111,14 +157,15 @@ public class AnalyticsReadAccess {
             if (!items.isEmpty()) { return new Recommendations(Source.ANALYTICS, null, response.value().updatedAt(), items); }
             reason = Failure.NO_VISIBLE_CANDIDATES;
         }
-        return new Recommendations(Source.FALLBACK, reason, null, catalog.newestRecommendable(limit, profileId));
+        return new Recommendations(Source.FALLBACK, reason, null,
+                catalog.newestRecommendable(limit, hiddenTitles(profileId)));
     }
     /**
      * The profile's "not interested" titles (RA06.2), read in the transaction that projects the answer: a hide that
      * committed before it takes effect even when Analytics has not processed the event yet.
      */
-    private java.util.Set<UUID> hiddenTitles(UUID profileId) {
-        return new java.util.HashSet<>(jdbc.queryForList("SELECT content_id FROM hidden_titles WHERE profile_id = ?",
+    private Set<UUID> hiddenTitles(UUID profileId) {
+        return new HashSet<>(jdbc.queryForList("SELECT content_id FROM hidden_titles WHERE profile_id = ?",
                 UUID.class, profileId));
     }
     private void requireProfile(IdentityPrincipal actor, UUID profileId) {

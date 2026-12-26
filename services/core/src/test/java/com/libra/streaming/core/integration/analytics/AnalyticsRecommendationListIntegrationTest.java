@@ -5,6 +5,8 @@ import com.libra.streaming.core.catalog.*;
 import com.libra.streaming.core.community.HiddenTitleService;
 import com.libra.streaming.core.identity.*;
 import com.libra.streaming.core.events.infrastructure.EventEnvelope;
+import com.libra.streaming.core.playback.PlaybackModels.*;
+import com.libra.streaming.core.playback.PlaybackService;
 import com.libra.streaming.core.profiles.infrastructure.ProfileService;
 import java.net.URI;
 import java.net.http.*;
@@ -66,6 +68,7 @@ class AnalyticsRecommendationListIntegrationTest {
     static final class MutableClock extends Clock {
         private Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         synchronized void reset() { now = Instant.now().truncatedTo(ChronoUnit.SECONDS); }
+        synchronized void advance(long seconds) { now = now.plusSeconds(seconds); }
         @Override public synchronized Instant instant() { return now; }
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return this; }
@@ -76,6 +79,7 @@ class AnalyticsRecommendationListIntegrationTest {
     @Autowired Validator validator;
     @Autowired CatalogService catalog;
     @Autowired HiddenTitleService hidden;
+    @Autowired PlaybackService playback;
     @Autowired MediaProjectionService media;
     @Autowired ProfileService profiles;
     @Autowired PlatformTransactionManager transactions;
@@ -150,7 +154,7 @@ class AnalyticsRecommendationListIntegrationTest {
         assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         assertThat(fixtureError.get()).isNull();
         var result = mapper.readTree(response.body());
-        assertPublicShape(result);
+        if (path.contains("/blended")) { assertBlendShape(result); } else { assertPublicShape(result); }
         return result;
     }
 
@@ -177,6 +181,10 @@ class AnalyticsRecommendationListIntegrationTest {
                     "ordinal", "revision", "metadata", "mediaReady", "durationSeconds", "publishedAt");
             UUID.fromString(item.path("content").path("id").asString());
         }
+        assertNothingPrivate(value);
+    }
+
+    private void assertNothingPrivate(tools.jackson.databind.JsonNode value) {
         assertThat(value.toString()).doesNotContain("accountId", "profileId", "Bearer",
                 viewer.accountId().toString(), admin.accountId().toString(), otherProfile.toString());
         for (var owned : profiles.list(admin)) { assertThat(value.toString()).doesNotContain(owned.id().toString()); }
@@ -457,6 +465,302 @@ class AnalyticsRecommendationListIntegrationTest {
         }
         hidden.unhide(viewer, profile, newest.id(), UUID.randomUUID());
         if (list.equals("personal") || list.equals("new")) { assertThat(ids(result(limited))).containsExactly(newest.id().toString()); }
+    }
+
+    // --- RA06.3: continue watching and discovery in one list ---
+
+    @Test void blendGivesUnfinishedTitlesAtMostThirtyPercentSpreadAmongDiscovery() throws Exception {
+        var unfinished = new ArrayList<AdminView>();
+        for (int i = 0; i < 5; i++) {
+            unfinished.add(movie("Unfinished " + i, Tier.FREE));
+            watch(unfinished.get(i).id(), 10_000 + i);
+        }
+        var discovery = new ArrayList<AdminView>();
+        for (int i = 0; i < 9; i++) { discovery.add(movie("Discovery " + i, Tier.FREE)); }
+        // Analytics does not know what is unfinished: it ranks one of those titles first and another one in the middle.
+        var ranked = new ArrayList<RecommendedTitle>();
+        ranked.add(new RecommendedTitle(unfinished.get(0).id(), Reason.GENRE_INTEREST));
+        for (int i = 0; i < 9; i++) {
+            if (i == 4) { ranked.add(new RecommendedTitle(unfinished.get(4).id(), Reason.POPULAR)); }
+            ranked.add(new RecommendedTitle(discovery.get(i).id(), i < 4 ? Reason.GENRE_INTEREST : i < 7
+                    ? Reason.POPULAR : Reason.NEWLY_PUBLISHED));
+        }
+        String body = answer(profile, ListKind.PERSONAL, ranked);
+        responder = exchange -> respond(exchange, 200, body);
+
+        var actual = blended(profile, 10);
+        // Three of ten places, latest watched first, at places 0, 3 and 6; the two others are nowhere in the list.
+        assertThat(ids(actual)).containsExactly(id(unfinished.get(4)), id(discovery.get(0)), id(discovery.get(1)),
+                id(unfinished.get(3)), id(discovery.get(2)), id(discovery.get(3)), id(unfinished.get(2)),
+                id(discovery.get(4)), id(discovery.get(5)), id(discovery.get(6)));
+        assertThat(groups(actual)).containsExactly("C", "D", "D", "C", "D", "D", "C", "D", "D", "D");
+        assertThat(actual.path("items").get(1).path("reason").asString()).isEqualTo("GENRE_INTEREST");
+        assertThat(actual.path("items").get(7).path("reason").asString()).isEqualTo("POPULAR");
+        assertThat(actual.path("source").asString()).isEqualTo("ANALYTICS");
+        assertThat(actual.path("reason").isNull()).isTrue();
+        assertThat(actual.path("blendVersion").asString()).isEqualTo("blend-v1");
+        assertThat(actual.path("algorithmVersion").asString()).isEqualTo("rules-v1");
+        var resume = actual.path("items").get(0).path("resume");
+        assertThat(resume.path("contentId").asString()).isEqualTo(id(unfinished.get(4)));
+        assertThat(resume.path("title").asString()).isEqualTo("Unfinished 4");
+        assertThat(resume.path("positionMs").asLong()).isEqualTo(10_004);
+        assertThat(resume.path("durationMs").asLong()).isEqualTo(120_000);
+        assertThat(Instant.parse(resume.path("updatedAt").asString())).isEqualTo(clock.instant());
+        // Discovery has nine titles left: in fourteen places all nine stay and all five unfinished titles fit.
+        actual = blended(profile, 14);
+        assertThat(ids(actual)).hasSize(14).doesNotHaveDuplicates().contains(id(unfinished.get(0)), id(unfinished.get(1)));
+        assertThat(groups(actual)).filteredOn("C"::equals).hasSize(5);
+        // The default is twelve places; the V2 query is the PERSONAL one.
+        observed.clear();
+        assertThat(ids(result("/v1/profiles/" + profile + "/recommendations/blended"))).hasSize(12);
+        assertThat(observed).hasSize(1);
+        assertThat(observed.element().path()).isEqualTo("/internal/v2/recommendations/query");
+        assertThat(mapper.readTree(observed.element().body()).path("list").asString()).isEqualTo("PERSONAL");
+        // Another profile of the account has watched nothing.
+        responder = exchange -> respond(exchange, 200, answer(otherProfile, ListKind.PERSONAL, ranked));
+        assertThat(groups(blended(otherProfile, 10))).containsOnly("D");
+    }
+
+    @Test void blendShowsASeriesOnceWithTheEpisodeToResume() throws Exception {
+        var series = publish(create(Kind.SERIES, null, null, "Series", Tier.FREE));
+        var season = publish(create(Kind.SEASON, series.id(), 1, "Season 1", Tier.FREE));
+        var later = publish(create(Kind.SEASON, series.id(), 2, "Season 2", Tier.FREE));
+        var first = publish(ready(create(Kind.EPISODE, season.id(), 1, "Episode 1", Tier.FREE)));
+        var second = publish(ready(create(Kind.EPISODE, later.id(), 1, "Episode 2", Tier.FREE)));
+        var opened = movie("Opened only", Tier.FREE);
+        only(series, opened);
+        playback.admit(viewer, new Admission(profile, opened.id()));
+        watch(first.id(), 20_000);
+        watch(second.id(), 30_000);
+        String body = answer(profile, ListKind.PERSONAL, List.of(new RecommendedTitle(series.id(), Reason.GENRE_INTEREST),
+                new RecommendedTitle(opened.id(), Reason.POPULAR)));
+        responder = exchange -> respond(exchange, 200, body);
+        // One entry for two unfinished episodes; a title that was only opened has nothing to resume.
+        var actual = blended(profile, 12);
+        assertThat(ids(actual)).containsExactly(id(series), id(opened));
+        assertThat(groups(actual)).containsExactly("C", "D");
+        assertThat(actual.path("items").get(0).path("content").path("kind").asString()).isEqualTo("SERIES");
+        assertResume(actual, second, 30_000);
+        // Hiding names the series, the history its episodes: neither comes back until the undo.
+        hidden.hide(viewer, profile, series.id(), UUID.randomUUID());
+        assertThat(ids(blended(profile, 12))).containsExactly(id(opened));
+        hidden.unhide(viewer, profile, series.id(), UUID.randomUUID());
+        assertResume(blended(profile, 12), second, 30_000);
+
+        // Whatever stops the latest episode from being played, the series resumes at the other unfinished one.
+        second = publish(whileUnpublished(second, () -> assertResume(blended(profile, 12), first, 20_000)));
+        later = publish(whileUnpublished(later, () -> assertResume(blended(profile, 12), first, 20_000)));
+        jdbc.update("UPDATE catalog_media_bindings SET state = 'FAILED' WHERE content_id = ?", second.id());
+        assertResume(blended(profile, 12), first, 20_000);
+        jdbc.update("UPDATE catalog_media_bindings SET state = 'READY' WHERE content_id = ?", second.id());
+        assertResume(blended(profile, 12), second, 30_000);
+
+        // Finishing one episode leaves the other to resume, later watched or not.
+        watch(first.id(), 114_000);
+        assertResume(blended(profile, 12), second, 30_000);
+        // Every episode that can be played is finished: the series is not offered as a discovery either.
+        later = publish(whileUnpublished(later, () -> assertThat(ids(blended(profile, 12))).containsExactly(id(opened))));
+        second = publish(whileUnpublished(second, () -> assertThat(ids(blended(profile, 12))).containsExactly(id(opened))));
+        jdbc.update("UPDATE catalog_media_bindings SET state = 'FAILED' WHERE content_id = ?", second.id());
+        assertThat(ids(blended(profile, 12))).containsExactly(id(opened));
+        jdbc.update("UPDATE catalog_media_bindings SET state = 'READY' WHERE content_id = ?", second.id());
+        watch(second.id(), 120_000);
+        assertThat(ids(blended(profile, 12))).containsExactly(id(opened));
+        // A new episode makes it one again, with Analytics' reason.
+        publish(ready(create(Kind.EPISODE, later.id(), 2, "Episode 3", Tier.FREE)));
+        actual = blended(profile, 12);
+        assertThat(ids(actual)).containsExactly(id(series), id(opened));
+        assertThat(groups(actual)).containsExactly("D", "D");
+        assertThat(actual.path("items").get(0).path("reason").asString()).isEqualTo("GENRE_INTEREST");
+        // Nothing to resume while the only unfinished episode cannot be played: the new one keeps the series a discovery.
+        watch(second.id(), 40_000);
+        assertResume(blended(profile, 12), second, 40_000);
+        jdbc.update("UPDATE catalog_media_bindings SET state = 'FAILED' WHERE content_id = ?", second.id());
+        actual = blended(profile, 12);
+        assertThat(ids(actual)).containsExactly(id(series), id(opened));
+        assertThat(groups(actual)).containsExactly("D", "D");
+    }
+
+    private interface Check { void run() throws Exception; }
+
+    /** Runs the check with the content unpublished; returns the view to publish it again. */
+    private AdminView whileUnpublished(AdminView content, Check check) throws Exception {
+        var unpublished = catalog.unpublish(admin, content.id(), new Version(content.version()), UUID.randomUUID());
+        check.run();
+        return unpublished;
+    }
+
+    @Test void blendStaysUsefulWhenOneGroupRunsShortAndPadsNothing() throws Exception {
+        var a = movie("A", Tier.FREE); var b = movie("B", Tier.FREE); var c = movie("C", Tier.FREE);
+        var d = movie("D", Tier.FREE); var unpublished = movie("Unpublished", Tier.FREE);
+        only(a, b, c, d, unpublished);
+        for (var title : List.of(unpublished, a, b, c)) { watch(title.id(), 60_000); }
+        catalog.unpublish(admin, unpublished.id(), new Version(unpublished.version()), UUID.randomUUID());
+        String one = answer(profile, ListKind.PERSONAL, List.of(new RecommendedTitle(UUID.randomUUID(), Reason.GENRE_INTEREST),
+                new RecommendedTitle(d.id(), Reason.GENRE_INTEREST), new RecommendedTitle(unpublished.id(), Reason.POPULAR)));
+        responder = exchange -> respond(exchange, 200, one);
+        // One discovery title: continue watching passes 30% and the list is four titles long, not twelve.
+        assertThat(ids(blended(profile, 12))).containsExactly(id(c), id(b), id(a), id(d));
+        assertThat(ids(blended(profile, 3))).containsExactly(id(c), id(b), id(d));
+        // No discovery title at all: Analytics names only an unfinished one, and Core has no other title either.
+        watch(d.id(), 60_000);
+        var actual = blended(profile, 12);
+        assertThat(ids(actual)).containsExactly(id(d), id(c), id(b), id(a));
+        assertThat(actual.path("source").asString()).isEqualTo("FALLBACK");
+        assertThat(actual.path("reason").asString()).isEqualTo("NO_VISIBLE_CANDIDATES");
+        // Neither group: an empty list is the truth.
+        for (var title : List.of(a, b, c, d)) { hidden.hide(viewer, profile, title.id(), UUID.randomUUID()); }
+        assertThat(ids(blended(profile, 12))).isEmpty();
+    }
+
+    @Test void blendKeepsContinueWatchingWhateverHappensToAnalytics() throws Exception {
+        var unfinished = movie("Unfinished", Tier.FREE); var finished = movie("Finished", Tier.FREE);
+        var older = movie("Older", Tier.FREE); var newest = movie("Newest", Tier.FREE);
+        only(unfinished, finished, older, newest);
+        for (var title : List.of(older, newest, finished, unfinished)) { newerThanAll(title); }
+        watch(finished.id(), 120_000);
+        watch(unfinished.id(), 45_000);
+        String stale = mapper.writeValueAsString(new RecommendationListResponse(profile, ListKind.PERSONAL, "rules-v1",
+                clock.instant().minusSeconds(901), List.of(new RecommendedTitle(older.id(), Reason.GENRE_INTEREST))));
+        String foreign = answer(otherProfile, ListKind.PERSONAL, List.of(new RecommendedTitle(older.id(), Reason.GENRE_INTEREST)));
+        var failures = new LinkedHashMap<String, Responder>();
+        failures.put("UNAVAILABLE", exchange -> respond(exchange, 503, "{}"));
+        failures.put("INVALID_RESPONSE", exchange -> respond(exchange, 200, foreign));
+        failures.put("STALE", exchange -> respond(exchange, 200, stale));
+        for (var failure : failures.entrySet()) {
+            responder = failure.getValue();
+            assertBlendFallback(blended(profile, 12), failure.getKey(), unfinished, newest, older);
+        }
+        responder = exchange -> { Thread.sleep(700); respond(exchange, 200, "{}"); };
+        long start = System.nanoTime();
+        assertBlendFallback(blended(profile, 12), "UNAVAILABLE", unfinished, newest, older);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(1500));
+        observed.clear();
+        var properties = new AnalyticsProperties(false, null, "", "", "");
+        var tokens = new AnalyticsServiceTokens(properties, AnalyticsTestKeys.identity(true), AnalyticsTestKeys.playback(), clock);
+        var disabled = new AnalyticsClient(properties, tokens, mapper, validator);
+        try {
+            assertBlendFallback(mapper.valueToTree(new AnalyticsReadService(readAccess, disabled, clock)
+                    .blendedRecommendations(viewer, profile, 12, correlation)), "DISABLED", unfinished, newest, older);
+            assertThat(observed).isEmpty();
+        } finally { disabled.close(); }
+    }
+
+    /** The newest titles less the unfinished and the finished one; the finished one is newer than both that are listed. */
+    private void assertBlendFallback(tools.jackson.databind.JsonNode actual, String reason, AdminView unfinished,
+            AdminView newest, AdminView older) {
+        assertBlendShape(actual);
+        assertThat(actual.path("source").asString()).isEqualTo("FALLBACK");
+        assertThat(actual.path("reason").asString()).isEqualTo(reason);
+        assertThat(actual.path("algorithmVersion").isNull()).isTrue();
+        assertThat(actual.path("updatedAt").isNull()).isTrue();
+        assertThat(ids(actual)).as(reason).containsExactly(id(unfinished), id(newest), id(older));
+        assertThat(groups(actual)).containsExactly("C", "D", "D");
+        assertResume(actual, unfinished, 45_000);
+        assertThat(actual.path("items").get(1).path("reason").asString()).isEqualTo("NEWLY_PUBLISHED");
+    }
+
+    @Test void blendAppliesHidesAndProgressMadeWhileAnalyticsAnswers() throws Exception {
+        var finishing = movie("Finishing", Tier.FREE); var hiding = movie("Hiding", Tier.FREE);
+        var starting = movie("Starting", Tier.FREE); var other = movie("Other", Tier.FREE);
+        only(finishing, hiding, starting, other);
+        var session = watch(finishing.id(), 60_000);
+        watch(hiding.id(), 60_000);
+        String body = answer(profile, ListKind.PERSONAL, List.of(new RecommendedTitle(finishing.id(), Reason.GENRE_INTEREST),
+                new RecommendedTitle(hiding.id(), Reason.GENRE_INTEREST), new RecommendedTitle(starting.id(), Reason.GENRE_INTEREST),
+                new RecommendedTitle(other.id(), Reason.POPULAR)));
+        responder = exchange -> respond(exchange, 200, body);
+        assertThat(ids(blended(profile, 12))).containsExactly(id(hiding), id(starting), id(finishing), id(other));
+        responder = exchange -> {
+            // Independent Core transactions while the original request waits for Analytics.
+            playback.progress(viewer, session, new Progress(2, 119_000, 0, State.PAUSED), UUID.randomUUID());
+            hidden.hide(viewer, profile, hiding.id(), UUID.randomUUID());
+            watch(starting.id(), 5_000);
+            respond(exchange, 200, body);
+        };
+        // The finished title does not come back as a discovery although Analytics still ranks it first.
+        var actual = blended(profile, 12);
+        assertThat(ids(actual)).containsExactly(id(starting), id(other));
+        assertThat(groups(actual)).containsExactly("C", "D");
+        // Hiding concerns recommendations only: the title stays in the profile's own continue watching, and undo restores it.
+        var continuing = mapper.readTree(request(viewer, "GET", "/v1/profiles/" + profile + "/continue-watching", null, false).body());
+        assertThat(continuing.findValuesAsString("contentId")).containsExactly(id(starting), id(hiding));
+        hidden.unhide(viewer, profile, hiding.id(), UUID.randomUUID());
+        responder = exchange -> respond(exchange, 200, body);
+        assertThat(ids(blended(profile, 12))).containsExactly(id(starting), id(hiding), id(other));
+    }
+
+    @Test void blendDeniesInvalidOrForeignRequestsBeforeAnalytics() throws Exception {
+        String path = "/v1/profiles/" + profile + "/recommendations/blended";
+        for (String query : List.of("?limit=0", "?limit=21", "?limit=x")) { assertError(path + query, 400, "INVALID_REQUEST"); }
+        assertThat(request(null, "GET", path, null, false).statusCode()).isEqualTo(401);
+        assertThat(request(actor(true, "USER"), "GET", path, null, false).statusCode()).isEqualTo(404);
+        assertThat(observed).isEmpty();
+        // The profile is checked again after the call.
+        responder = exchange -> {
+            jdbc.update("DELETE FROM profiles WHERE id = ?", otherProfile);
+            respond(exchange, 200, answer(otherProfile, ListKind.PERSONAL, List.of()));
+        };
+        assertThat(request(viewer, "GET", "/v1/profiles/" + otherProfile + "/recommendations/blended", null, false)
+                .statusCode()).isEqualTo(404);
+        assertThat(observed).hasSize(1);
+    }
+
+    private tools.jackson.databind.JsonNode blended(UUID id, int limit) throws Exception {
+        return result("/v1/profiles/" + id + "/recommendations/blended?limit=" + limit);
+    }
+
+    private static String id(AdminView title) { return title.id().toString(); }
+
+    private static List<String> groups(tools.jackson.databind.JsonNode value) {
+        var groups = new ArrayList<String>();
+        value.path("items").forEach(item -> groups.add(item.path("group").asString().substring(0, 1)));
+        return groups;
+    }
+
+    private static void assertResume(tools.jackson.databind.JsonNode value, AdminView playable, long positionMs) {
+        var item = value.path("items").get(0);
+        assertThat(item.path("group").asString()).isEqualTo("CONTINUE_WATCHING");
+        assertThat(item.path("resume").path("contentId").asString()).isEqualTo(id(playable));
+        assertThat(item.path("resume").path("positionMs").asLong()).isEqualTo(positionMs);
+    }
+
+    /** The profile's own real history: an admission and one accepted report, a second after the previous one. */
+    private UUID watch(UUID contentId, long positionMs) {
+        clock.advance(1);
+        UUID session = playback.admit(viewer, new Admission(profile, contentId)).view().sessionId();
+        playback.progress(viewer, session, new Progress(1, positionMs, 0, State.PAUSED), UUID.randomUUID());
+        return session;
+    }
+
+    /** Leaves the profile a catalog of its own: every title of the other tests is hidden from it. */
+    private void only(AdminView... titles) {
+        var kept = Arrays.stream(titles).map(AdminView::id).toList();
+        for (UUID other : jdbc.queryForList("SELECT id FROM catalog_contents WHERE kind IN ('MOVIE', 'SERIES')", UUID.class)) {
+            if (!kept.contains(other)) {
+                jdbc.update("INSERT INTO hidden_titles(profile_id, content_id, hidden_at) VALUES (?, ?, now())", profile, other);
+            }
+        }
+    }
+
+    private void assertBlendShape(tools.jackson.databind.JsonNode value) {
+        assertThat(value.propertyNames()).containsExactlyInAnyOrder(
+                "source", "reason", "blendVersion", "algorithmVersion", "updatedAt", "items");
+        for (var item : value.path("items")) {
+            assertThat(item.propertyNames()).containsExactlyInAnyOrder("content", "group", "reason", "resume");
+            assertThat(item.path("content").path("kind").asString()).isIn("MOVIE", "SERIES");
+            boolean unfinished = item.path("group").asString().equals("CONTINUE_WATCHING");
+            if (!unfinished) { assertThat(item.path("group").asString()).isEqualTo("DISCOVERY"); }
+            assertThat(item.path("reason").isNull()).isEqualTo(unfinished);
+            assertThat(item.path("resume").isNull()).isNotEqualTo(unfinished);
+            if (unfinished) {
+                assertThat(item.path("resume").propertyNames()).containsExactlyInAnyOrder(
+                        "contentId", "title", "positionMs", "durationMs", "updatedAt");
+            } else {
+                assertThat(item.path("reason").asString()).isIn("GENRE_INTEREST", "POPULAR", "NEWLY_PUBLISHED");
+            }
+        }
+        assertNothingPrivate(value);
     }
 
     /** Makes the title the newest published one, without relying on wall-clock ticks. */

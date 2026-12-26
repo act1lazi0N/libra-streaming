@@ -28,6 +28,12 @@ public class AnalyticsReadController {
             @RequestAttribute(CorrelationIdFilter.ATTRIBUTE) UUID correlationId) {
         return service.recommendationList(actor, profileId, listKind(list), contentId, limit, correlationId);
     }
+    @GetMapping("/profiles/{profileId}/recommendations/blended")
+    BlendedRecommendations blendedRecommendations(@AuthenticationPrincipal IdentityPrincipal actor,
+            @PathVariable UUID profileId, @RequestParam(defaultValue = "12") @Min(1) @Max(20) int limit,
+            @RequestAttribute(CorrelationIdFilter.ATTRIBUTE) UUID correlationId) {
+        return service.blendedRecommendations(actor, profileId, limit, correlationId);
+    }
     /** Lower-case path names only: {@code personal}, {@code similar}, {@code popular}, {@code new}. */
     private static ListKind listKind(String name) {
         for (ListKind kind : ListKind.values()) {

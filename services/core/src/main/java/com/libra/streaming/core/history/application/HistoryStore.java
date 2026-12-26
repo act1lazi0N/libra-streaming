@@ -3,6 +3,7 @@ package com.libra.streaming.core.history.application;
 import com.libra.streaming.core.history.domain.ResumeState;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 public interface HistoryStore {
@@ -17,4 +18,8 @@ public interface HistoryStore {
     List<HistoryOperations.HistoryView> list(UUID profileId, boolean continuing, int limit, int offset);
 
     void clear(UUID profileId, UUID contentId);
+
+    List<HistoryOperations.UnfinishedTitle> unfinishedTitles(UUID profileId);
+
+    Set<UUID> finishedTitles(UUID profileId);
 }
