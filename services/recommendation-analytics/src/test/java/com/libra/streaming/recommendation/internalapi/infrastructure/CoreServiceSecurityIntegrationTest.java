@@ -138,11 +138,15 @@ class CoreServiceSecurityIntegrationTest extends InternalApiFixture {
                 .andExpect(jsonPath("qualifiedViews").value(0)).andExpect(jsonPath("uniqueViewers").value(0))
                 .andExpect(jsonPath("acceptedWatchedMs").value(0));
         verify(freshness).updatedAt(Projection.STATISTICS);
-        // Recommendations depend on all three topics: one confirmed input is not enough.
+        // Recommendations depend on every input topic: one confirmed input is not enough.
         mvc.perform(post(RECOMMENDATIONS).contentType("application/json").content(recommendationsBody()).header("Authorization", recommendations))
                 .andExpect(jsonPath("code").value("ANALYTICS_NOT_READY"));
         freshness.confirm(InputTopic.CATALOG, Instant.now().minusSeconds(30));
         freshness.confirm(InputTopic.PROFILES, Instant.now().minusSeconds(30));
+        // RA06.1: the engagement checkpoint is the fourth input.
+        mvc.perform(post(RECOMMENDATIONS).contentType("application/json").content(recommendationsBody()).header("Authorization", recommendations))
+                .andExpect(jsonPath("code").value("ANALYTICS_NOT_READY"));
+        freshness.confirm(InputTopic.ENGAGEMENT, Instant.now().minusSeconds(30));
         mvc.perform(post(RECOMMENDATIONS).contentType("application/json").content(recommendationsBody()).header("Authorization", recommendations))
                 .andExpect(status().isOk()).andExpect(jsonPath("contentIds").isArray());
         List<Map<String, Object>> confirmed = rows();

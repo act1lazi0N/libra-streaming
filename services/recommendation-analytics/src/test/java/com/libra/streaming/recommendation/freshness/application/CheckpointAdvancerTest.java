@@ -32,11 +32,12 @@ class CheckpointAdvancerTest {
 
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
 
-        assertThat(store.confirmed()).hasSize(3).allSatisfy((topic, at) ->
+        assertThat(store.confirmed()).hasSize(4).allSatisfy((topic, at) ->
                 assertThat(at).isEqualTo(stored(consumers.clockAtEndRead.get(topic))));
         assertThat(store.confirmed().get(InputTopic.CATALOG)).isEqualTo(stored(START));
-        assertThat(clock.instant()).isEqualTo(START.plusSeconds(3));
-        assertThat(consumers.endReads).containsExactly(InputTopic.CATALOG, InputTopic.PROFILES, InputTopic.PLAYBACK);
+        assertThat(clock.instant()).isEqualTo(START.plusSeconds(4));
+        assertThat(consumers.endReads).containsExactly(InputTopic.CATALOG, InputTopic.PROFILES, InputTopic.PLAYBACK,
+                InputTopic.ENGAGEMENT);
     }
 
     @Test
@@ -49,12 +50,12 @@ class CheckpointAdvancerTest {
         consumers.position = 5;
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
         assertThat(store.confirmed().values()).containsOnly(stored(START));
-        assertThat(consumers.endReads).hasSize(3);
+        assertThat(consumers.endReads).hasSize(4);
 
         clock.now = START.plusSeconds(120);
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
         assertThat(store.confirmed().values()).containsOnly(stored(START.plusSeconds(120)));
-        assertThat(consumers.endReads).hasSize(6);
+        assertThat(consumers.endReads).hasSize(8);
     }
 
     @Test
@@ -67,9 +68,9 @@ class CheckpointAdvancerTest {
 
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
         assertThat(store.confirmed().values()).containsOnly(stored(START));
-        assertThat(consumers.endReads).hasSize(3);
+        assertThat(consumers.endReads).hasSize(4);
         assertThat(advancer.tick().values()).containsOnly(WAITING);
-        assertThat(consumers.endReads).hasSize(6);
+        assertThat(consumers.endReads).hasSize(8);
     }
 
     @Test
@@ -83,7 +84,7 @@ class CheckpointAdvancerTest {
 
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
         assertThat(store.confirmed().values()).containsOnly(stored(START));
-        assertThat(consumers.endReads).hasSize(3);
+        assertThat(consumers.endReads).hasSize(4);
     }
 
     @Test
@@ -91,7 +92,8 @@ class CheckpointAdvancerTest {
         consumers.failedEnds.add(InputTopic.CATALOG);
 
         assertThat(advancer.tick()).isEqualTo(Map.of(
-                InputTopic.CATALOG, FAILED, InputTopic.PROFILES, CONFIRMED, InputTopic.PLAYBACK, CONFIRMED));
+                InputTopic.CATALOG, FAILED, InputTopic.PROFILES, CONFIRMED, InputTopic.PLAYBACK, CONFIRMED,
+                InputTopic.ENGAGEMENT, CONFIRMED));
         assertThat(store.confirmed()).doesNotContainKey(InputTopic.CATALOG)
                 .containsEntry(InputTopic.PROFILES, stored(START)).containsEntry(InputTopic.PLAYBACK, stored(START));
     }
@@ -134,13 +136,13 @@ class CheckpointAdvancerTest {
 
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
         assertThat(store.confirmed().values()).containsOnly(newer);
-        assertThat(store.attempts).hasSize(3).allSatisfy(attempt -> {
+        assertThat(store.attempts).hasSize(4).allSatisfy(attempt -> {
             assertThat(attempt.at()).isEqualTo(stored(START));
             assertThat(attempt.advanced()).isFalse();
         });
         assertThat(advancer.tick().values()).containsOnly(CONFIRMED);
         assertThat(store.confirmed().values()).containsOnly(stored(clock.now));
-        assertThat(consumers.endReads).hasSize(6);
+        assertThat(consumers.endReads).hasSize(8);
     }
 
     /** The value a confirmed watermark is stored as: its instant less the skew margin Core needs. */

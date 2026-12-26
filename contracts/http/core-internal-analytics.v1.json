@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LIBRA Core internal Analytics bootstrap contract",
-    "version": "1.0.0",
-    "description": "Milestone RA02.4. Analytics reads the state it would have built from core.catalog.v1 and core.profiles.v1 as versioned snapshots, and replays core.playback.v1 from Core's outbox, so a new or rebuilt Analytics does not depend on Kafka retention. Private network only; Nginx does not route /internal/. Disabled by default. Pin a dedicated RSA key and kid (never the playback key, Core's outbound Analytics key or Media's key); RS256, issuer libra-analytics-services, subject libra-analytics, sole audience libra-core-internal, purpose service-access, nonblank jti of at most 128 characters, required iat/exp, no future iat, strictly future exp, lifetime <=60 seconds, zero leeway. Scope analytics.bootstrap:read; a token's scopes are intersected with the scopes its subject may hold. Every page is one repeatable-read snapshot of committed data; pages are not mutually consistent, which the consumer's version rules absorb. Snapshot versions are Core's current aggregate versions: a version may be higher than the version of the latest event (Core also counts changes that emit no event), and the state at that version is the state the latest event carried. Profile tombstones come from ProfileDeleted outbox events. Playback events are the outbox rows exactly as the publisher sends them, ordered by insert time and event ID; an event committed after its position was paged is not replayed but is still published live. See docs/analytics-bootstrap-ra02-4.md."
+    "version": "1.1.0",
+    "description": "Milestone RA02.4. Analytics reads the state it would have built from core.catalog.v1 and core.profiles.v1 as versioned snapshots, and replays core.playback.v1 from Core's outbox, so a new or rebuilt Analytics does not depend on Kafka retention. Private network only; Nginx does not route /internal/. Disabled by default. Pin a dedicated RSA key and kid (never the playback key, Core's outbound Analytics key or Media's key); RS256, issuer libra-analytics-services, subject libra-analytics, sole audience libra-core-internal, purpose service-access, nonblank jti of at most 128 characters, required iat/exp, no future iat, strictly future exp, lifetime <=60 seconds, zero leeway. Scope analytics.bootstrap:read; a token's scopes are intersected with the scopes its subject may hold. Every page is one repeatable-read snapshot of committed data; pages are not mutually consistent, which the consumer's version rules absorb. Snapshot versions are Core's current aggregate versions: a version may be higher than the version of the latest event (Core also counts changes that emit no event), and the state at that version is the state the latest event carried. Profile tombstones come from ProfileDeleted outbox events. Playback events are the outbox rows exactly as the publisher sends them, ordered by insert time and event ID; an event committed after its position was paged is not replayed but is still published live. 1.1.0 (RA06.1) adds the same replay for core.engagement.v1; migration V10 turned every watchlist entry that predates the topic into a WatchlistItemAdded event, so this replay is the complete history of the profile lists. See docs/analytics-bootstrap-ra02-4.md and docs/analytics-watchlist-events-ra06-1.md."
   },
   "servers": [{ "url": "http://core:8081" }],
   "security": [{ "analyticsServiceBearer": [] }],
@@ -37,6 +37,29 @@
           "200": {
             "description": "Page; next is the last profileId when the page is full, else null; no-store",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfilePage" } } }
+          },
+          "default": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/internal/v1/analytics/events/engagement": {
+      "get": {
+        "operationId": "internalAnalyticsEngagementReplay",
+        "summary": "Page of core.engagement.v1 events from the outbox (RA06.1), same order, cursor and limits as the playback replay",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor returned as next by the previous page",
+            "schema": { "type": "string", "pattern": "^[0-9]{1,19}\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+          },
+          { "$ref": "#/components/parameters/Limit" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page; next is a cursor when the page is full, else null; no-store",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EngagementPage" } } }
           },
           "default": { "$ref": "#/components/responses/Problem" }
         }
@@ -142,6 +165,15 @@
         "required": ["events", "next"],
         "properties": {
           "events": { "type": "array", "maxItems": 500, "items": { "$ref": "../events/core-playback-progress.v1.schema.json" } },
+          "next": { "anyOf": [{ "type": "string", "pattern": "^[0-9]{1,19}\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }, { "type": "null" }] }
+        }
+      },
+      "EngagementPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["events", "next"],
+        "properties": {
+          "events": { "type": "array", "maxItems": 500, "items": { "$ref": "../events/core-engagement.v1.schema.json" } },
           "next": { "anyOf": [{ "type": "string", "pattern": "^[0-9]{1,19}\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }, { "type": "null" }] }
         }
       }

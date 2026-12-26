@@ -5,6 +5,7 @@ import com.libra.streaming.core.catalog.CatalogModels.Binding;
 import com.libra.streaming.core.catalog.CatalogModels.Kind;
 import com.libra.streaming.core.catalog.CatalogModels.Metadata;
 import com.libra.streaming.core.catalog.CatalogModels.Revision;
+import com.libra.streaming.core.events.domain.CoreEventTopic;
 import com.libra.streaming.core.events.infrastructure.EventEnvelope;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -21,7 +22,8 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Read side of core-internal-analytics.v1 (RA02.4): versioned snapshots of the catalog and profile state that
  * Analytics would have built from {@code core.catalog.v1} and {@code core.profiles.v1}, and a replay of the
- * {@code core.playback.v1} events kept in the outbox. Every page is one repeatable-read snapshot of committed data.
+ * {@code core.playback.v1} and (RA06.1) {@code core.engagement.v1} events kept in the outbox. Every page is one
+ * repeatable-read snapshot of committed data.
  */
 @Repository
 public class AnalyticsBootstrapStore {
@@ -35,7 +37,8 @@ public class AnalyticsBootstrapStore {
     /** A live profile, or the tombstone of a deleted one (taken from its {@code ProfileDeleted} event). */
     public record ProfileItem(UUID profileId, UUID accountId, long version, boolean deleted) {}
     public record ProfilePage(List<ProfileItem> items, UUID next) {}
-    public record PlaybackPage(List<EventEnvelope> events, String next) {}
+    /** A page of replayed outbox events of one topic. */
+    public record EventPage(List<EventEnvelope> events, String next) {}
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -101,7 +104,17 @@ public class AnalyticsBootstrapStore {
      * still sends it to the live topic, which Analytics consumes as well.
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public PlaybackPage playback(String after, int limit) {
+    public EventPage playback(String after, int limit) { return replay(CoreEventTopic.PLAYBACK, after, limit); }
+
+    /**
+     * RA06.1: the watchlist and "not interested" events in the same order and with the same cursor as
+     * {@link #playback}. V10 turned the watchlist entries that predate the topic into events, so the replay is the
+     * profile lists' complete history; a consumer keeps the highest version per profile, title and list.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public EventPage engagement(String after, int limit) { return replay(CoreEventTopic.ENGAGEMENT, after, limit); }
+
+    private EventPage replay(CoreEventTopic topic, String after, int limit) {
         checkLimit(limit);
         Timestamp afterTime = null;
         UUID afterId = null;
@@ -118,20 +131,21 @@ public class AnalyticsBootstrapStore {
                 SELECT event_id, event_type, schema_version, aggregate_id, aggregate_version, occurred_at, correlation_id,
                     payload, created_at
                 FROM outbox_events
-                WHERE topic = 'core.playback.v1'""" + (afterTime == null ? "" : " AND (created_at, event_id) > (?, ?)") + """
+                WHERE topic = ?""" + (afterTime == null ? "" : " AND (created_at, event_id) > (?, ?)") + """
 
                 ORDER BY created_at, event_id LIMIT ?
                 """, (rs, row) -> new Row(new EventEnvelope(rs.getObject("event_id", UUID.class), rs.getString("event_type"),
                         rs.getInt("schema_version"), rs.getObject("aggregate_id", UUID.class), rs.getLong("aggregate_version"),
                         rs.getTimestamp("occurred_at").toInstant(), rs.getObject("correlation_id", UUID.class),
                         mapper.readTree(rs.getString("payload"))), rs.getTimestamp("created_at").toInstant()),
-                afterTime == null ? new Object[] {limit} : new Object[] {afterTime, afterId, limit});
+                afterTime == null ? new Object[] {topic.value(), limit}
+                        : new Object[] {topic.value(), afterTime, afterId, limit});
         String next = null;
         if (rows.size() == limit) {
             Row last = rows.getLast();
             next = ChronoUnit.MICROS.between(Instant.EPOCH, last.createdAt()) + "." + last.event().eventId();
         }
-        return new PlaybackPage(rows.stream().map(Row::event).toList(), next);
+        return new EventPage(rows.stream().map(Row::event).toList(), next);
     }
 
     private static Object[] args(UUID after, int limit) {

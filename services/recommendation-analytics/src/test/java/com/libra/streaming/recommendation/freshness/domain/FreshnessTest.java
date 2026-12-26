@@ -43,9 +43,10 @@ class FreshnessTest {
     void projectionsDependOnTheTopicsTheContractNames() {
         assertThat(Projection.STATISTICS.inputs()).containsExactly(InputTopic.PLAYBACK);
         assertThat(Projection.RECOMMENDATIONS.inputs())
-                .containsExactlyInAnyOrder(InputTopic.CATALOG, InputTopic.PROFILES, InputTopic.PLAYBACK);
+                .containsExactlyInAnyOrder(InputTopic.CATALOG, InputTopic.PROFILES, InputTopic.PLAYBACK,
+                        InputTopic.ENGAGEMENT);
         assertThat(InputTopic.values()).extracting(InputTopic::wireName)
-                .containsExactly("core.catalog.v1", "core.profiles.v1", "core.playback.v1");
+                .containsExactly("core.catalog.v1", "core.profiles.v1", "core.playback.v1", "core.engagement.v1");
         for (InputTopic topic : InputTopic.values()) {
             assertThat(InputTopic.fromWireName(topic.wireName())).isEqualTo(topic);
         }

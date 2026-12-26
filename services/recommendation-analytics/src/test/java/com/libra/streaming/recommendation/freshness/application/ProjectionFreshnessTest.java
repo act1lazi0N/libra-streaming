@@ -25,6 +25,10 @@ class ProjectionFreshnessTest {
         freshness.confirm(InputTopic.CATALOG, NOW.minusSeconds(600));
         assertThat(freshness.updatedAt(Projection.RECOMMENDATIONS)).isEmpty();
         freshness.confirm(InputTopic.PROFILES, NOW.minusSeconds(30));
+        // RA06.1: the engagement checkpoint gates the recommendations too; statistics do not wait for it.
+        assertThat(freshness.updatedAt(Projection.RECOMMENDATIONS)).isEmpty();
+        assertThat(freshness.updatedAt(Projection.STATISTICS)).contains(NOW.minusSeconds(60));
+        freshness.confirm(InputTopic.ENGAGEMENT, NOW.minusSeconds(90));
         assertThat(freshness.updatedAt(Projection.RECOMMENDATIONS)).contains(NOW.minusSeconds(600));
     }
 

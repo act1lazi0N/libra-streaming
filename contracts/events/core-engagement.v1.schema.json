@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:libra:core:engagement:v1",
+  "title": "Core profile engagement V1 (topic core.engagement.v1, RA06.1)",
+  "description": "One change of a profile's watchlist (WatchlistItemAdded, WatchlistItemRemoved) or 'not interested' list (TitleHidden, TitleUnhidden). Kafka key and aggregateId are the profileId; aggregateVersion is the profile's engagement counter, which grows by one with every change of either list, in commit order. Only real changes are events: re-adding a present title or removing an absent one emits nothing. A consumer keeps, per profile, list and title, the change with the highest version. Watchlist entries that predate the topic were emitted once by migration V10 at versions 1..n per profile. See docs/analytics-watchlist-events-ra06-1.md.",
+  "allOf": [
+    {
+      "$ref": "core-event-envelope.v1.schema.json"
+    },
+    {
+      "properties": {
+        "eventType": {
+          "enum": [
+            "WatchlistItemAdded",
+            "WatchlistItemRemoved",
+            "TitleHidden",
+            "TitleUnhidden"
+          ]
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "accountId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "profileId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "contentId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "accountId",
+            "profileId",
+            "contentId"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}

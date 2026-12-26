@@ -1,9 +1,11 @@
 package com.libra.streaming.recommendation.ingestion.application;
 
 import com.libra.streaming.recommendation.catalog.application.CatalogProjection;
+import com.libra.streaming.recommendation.engagement.application.EngagementProjection;
 import com.libra.streaming.recommendation.freshness.domain.InputTopic;
 import com.libra.streaming.recommendation.ingestion.domain.CatalogChange;
 import com.libra.streaming.recommendation.ingestion.domain.CoreEvent;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.ingestion.domain.EventRejection;
 import com.libra.streaming.recommendation.ingestion.domain.PlaybackProgress;
 import com.libra.streaming.recommendation.ingestion.domain.ProfileChange;
@@ -24,16 +26,19 @@ public class EventIntake {
     private final CatalogProjection catalog;
     private final ProfileProjection profiles;
     private final PlaybackProjection playback;
+    private final EngagementProjection engagement;
     private final IntakeProbe probe;
 
     public EventIntake(CoreEventDecoder decoder, ProcessedEvents receipts, Transactions transactions,
-            CatalogProjection catalog, ProfileProjection profiles, PlaybackProjection playback, IntakeProbe probe) {
+            CatalogProjection catalog, ProfileProjection profiles, PlaybackProjection playback,
+            EngagementProjection engagement, IntakeProbe probe) {
         this.decoder = decoder;
         this.receipts = receipts;
         this.transactions = transactions;
         this.catalog = catalog;
         this.profiles = profiles;
         this.playback = playback;
+        this.engagement = engagement;
         this.probe = probe;
     }
 
@@ -58,6 +63,7 @@ public class EventIntake {
             case CatalogChange change -> catalog.apply(change);
             case ProfileChange change -> profiles.apply(change);
             case PlaybackProgress progress -> playback.apply(progress);
+            case EngagementChange change -> engagement.apply(change);
         }
     }
 }

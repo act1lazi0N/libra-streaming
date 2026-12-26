@@ -15,9 +15,10 @@ import static com.libra.streaming.core.community.CommunityModels.*;
 @RequestMapping("/v1")
 public class CommunityController {
     private final WatchlistService watchlist;
+    private final HiddenTitleService hidden;
     private final ReviewService reviews;
-    public CommunityController(WatchlistService watchlist, ReviewService reviews) {
-        this.watchlist = watchlist; this.reviews = reviews;
+    public CommunityController(WatchlistService watchlist, HiddenTitleService hidden, ReviewService reviews) {
+        this.watchlist = watchlist; this.hidden = hidden; this.reviews = reviews;
     }
     @GetMapping("/profiles/{profileId}/watchlist")
     List<WatchlistService.Entry> watchlist(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId,
@@ -27,13 +28,34 @@ public class CommunityController {
     }
     @PutMapping("/profiles/{profileId}/watchlist/{contentId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void add(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId, @PathVariable UUID contentId) {
-        watchlist.add(actor, profileId, contentId);
+    void add(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId, @PathVariable UUID contentId,
+            @RequestAttribute(CorrelationIdFilter.ATTRIBUTE) UUID correlationId) {
+        watchlist.add(actor, profileId, contentId, correlationId);
     }
     @DeleteMapping("/profiles/{profileId}/watchlist/{contentId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void remove(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId, @PathVariable UUID contentId) {
-        watchlist.remove(actor, profileId, contentId);
+    void remove(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId, @PathVariable UUID contentId,
+            @RequestAttribute(CorrelationIdFilter.ATTRIBUTE) UUID correlationId) {
+        watchlist.remove(actor, profileId, contentId, correlationId);
+    }
+    @GetMapping("/profiles/{profileId}/hidden-titles")
+    List<HiddenTitleService.Entry> hiddenTitles(@AuthenticationPrincipal IdentityPrincipal actor,
+            @PathVariable UUID profileId,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(10000) int offset) {
+        return hidden.list(actor, profileId, limit, offset);
+    }
+    @PutMapping("/profiles/{profileId}/hidden-titles/{contentId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void hide(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId, @PathVariable UUID contentId,
+            @RequestAttribute(CorrelationIdFilter.ATTRIBUTE) UUID correlationId) {
+        hidden.hide(actor, profileId, contentId, correlationId);
+    }
+    @DeleteMapping("/profiles/{profileId}/hidden-titles/{contentId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void unhide(@AuthenticationPrincipal IdentityPrincipal actor, @PathVariable UUID profileId, @PathVariable UUID contentId,
+            @RequestAttribute(CorrelationIdFilter.ATTRIBUTE) UUID correlationId) {
+        hidden.unhide(actor, profileId, contentId, correlationId);
     }
     @GetMapping("/catalog/{contentId}/reviews")
     ReviewPage publicReviews(@PathVariable UUID contentId,

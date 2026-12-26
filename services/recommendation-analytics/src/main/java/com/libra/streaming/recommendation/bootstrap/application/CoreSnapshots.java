@@ -12,7 +12,10 @@ public interface CoreSnapshots {
 
     SnapshotPages.CatalogPage catalog(UUID after, int limit);
 
-    SnapshotPages.PlaybackPage playback(String after, int limit);
+    SnapshotPages.EventPage playback(String after, int limit);
+
+    /** RA06.1: the outbox replay of {@code core.engagement.v1}, with the playback replay's order and cursor. */
+    SnapshotPages.EventPage engagement(String after, int limit);
 
     /** Core could not be read or answered outside the contract; the run stops and is retried later. */
     final class SnapshotUnavailableException extends RuntimeException {

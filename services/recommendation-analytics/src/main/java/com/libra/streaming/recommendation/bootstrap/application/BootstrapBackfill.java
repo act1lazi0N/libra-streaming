@@ -31,6 +31,7 @@ public class BootstrapBackfill implements BackfillProgress {
             case CATALOG -> BootstrapSource.CATALOG;
             case PROFILES -> BootstrapSource.PROFILES;
             case PLAYBACK -> BootstrapSource.PLAYBACK;
+            case ENGAGEMENT -> BootstrapSource.ENGAGEMENT;
         };
     }
 }

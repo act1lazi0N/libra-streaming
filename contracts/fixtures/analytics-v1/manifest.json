@@ -873,6 +873,98 @@
         "keyword": "enum",
         "path": "/code"
       }
+    },
+    {
+      "id": "engagement-watchlist-added",
+      "file": "events/engagement-watchlist-added.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "valid",
+      "rule": "First change of a profile is version 1; aggregate and key are the profile",
+      "topic": "core.engagement.v1",
+      "producer": "engagement-watchlist-added"
+    },
+    {
+      "id": "engagement-watchlist-removed",
+      "file": "events/engagement-watchlist-removed.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "valid",
+      "rule": "Every real change takes the next profile version",
+      "topic": "core.engagement.v1",
+      "producer": "engagement-watchlist-removed"
+    },
+    {
+      "id": "engagement-title-hidden",
+      "file": "events/engagement-title-hidden.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "valid",
+      "rule": "'Not interested' shares the profile's version sequence",
+      "topic": "core.engagement.v1",
+      "producer": "engagement-title-hidden"
+    },
+    {
+      "id": "engagement-title-unhidden",
+      "file": "events/engagement-title-unhidden.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "valid",
+      "rule": "Undo is its own change at the next version",
+      "topic": "core.engagement.v1",
+      "producer": "engagement-title-unhidden"
+    },
+    {
+      "id": "engagement-extra-title",
+      "file": "events/engagement-extra-title.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "schema-invalid",
+      "rule": "Engagement events carry identifiers only",
+      "topic": "core.engagement.v1",
+      "schemaError": {
+        "keyword": "additionalProperties",
+        "path": "/payload"
+      }
+    },
+    {
+      "id": "engagement-unknown-type",
+      "file": "events/engagement-unknown-type.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "schema-invalid",
+      "rule": "Event types on the topic are a closed enum",
+      "topic": "core.engagement.v1",
+      "schemaError": {
+        "keyword": "enum",
+        "path": "/eventType"
+      }
+    },
+    {
+      "id": "engagement-missing-content",
+      "file": "events/engagement-missing-content.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "schema-invalid",
+      "rule": "Every change names its title",
+      "topic": "core.engagement.v1",
+      "schemaError": {
+        "keyword": "required",
+        "path": "/payload"
+      }
+    },
+    {
+      "id": "engagement-content-not-uuid",
+      "file": "events/engagement-content-not-uuid.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "schema-invalid",
+      "rule": "Identifiers are dashed UUIDs",
+      "topic": "core.engagement.v1",
+      "schemaError": {
+        "keyword": "format",
+        "path": "/payload/contentId"
+      }
+    },
+    {
+      "id": "engagement-aggregate-not-profile",
+      "file": "events/engagement-aggregate-not-profile.json",
+      "contract": "events/core-engagement.v1.schema.json",
+      "expect": "semantic-invalid",
+      "rule": "aggregateId and Kafka key equal payload.profileId",
+      "topic": "core.engagement.v1"
     }
   ]
 }

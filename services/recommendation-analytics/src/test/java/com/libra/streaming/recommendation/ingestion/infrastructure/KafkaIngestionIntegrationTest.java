@@ -2,6 +2,7 @@ package com.libra.streaming.recommendation.ingestion.infrastructure;
 
 import com.libra.streaming.recommendation.ingestion.application.*;
 import com.libra.streaming.recommendation.ingestion.domain.CoreEvent;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.playback.application.PlaybackStore;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -46,7 +47,8 @@ import static org.awaitility.Awaitility.await;
 @Import(KafkaIngestionIntegrationTest.Probes.class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class KafkaIngestionIntegrationTest {
-    static final String CATALOG = "core.catalog.v1", PROFILES = "core.profiles.v1", PLAYBACK = "core.playback.v1";
+    static final String CATALOG = "core.catalog.v1", PROFILES = "core.profiles.v1", PLAYBACK = "core.playback.v1",
+            ENGAGEMENT = "core.engagement.v1";
     static final String DLT = ConsumerConfiguration.DEAD_LETTER_TOPIC;
     @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18.6-alpine")
             .withDatabaseName("analytics_kafka").withUsername("analytics_kafka").withPassword(UUID.randomUUID().toString());
@@ -58,7 +60,7 @@ class KafkaIngestionIntegrationTest {
         if (TOPICS_CREATED.compareAndSet(false, true)) {
             try (var admin = admin()) {
                 admin.createTopics(List.of(new NewTopic(CATALOG, 1, (short) 1), new NewTopic(PROFILES, 1, (short) 1),
-                        new NewTopic(PLAYBACK, 1, (short) 1), new NewTopic(DLT, 1, (short) 1)
+                        new NewTopic(PLAYBACK, 1, (short) 1), new NewTopic(ENGAGEMENT, 1, (short) 1), new NewTopic(DLT, 1, (short) 1)
                         .configs(Map.of("max.message.bytes", "64")))).all().get(15, TimeUnit.SECONDS);
             }
         }
@@ -228,6 +230,54 @@ class KafkaIngestionIntegrationTest {
         assertThat(receipts(event)).isEqualTo(1);
     }
 
+    @Test @Order(7)
+    void engagementRecordIsAppliedByItsListenerAndCommitsOffsetAfterTheRowExists() throws Exception {
+        UUID title = UUID.randomUUID();
+        var added = f.engagement(EngagementChange.Type.WATCHLIST_ADDED, 1, title);
+        var hidden = f.engagement(EngagementChange.Type.TITLE_HIDDEN, 2, title);
+        var removed = f.engagement(EngagementChange.Type.WATCHLIST_REMOVED, 3, title);
+        for (Event event : List.of(added, hidden)) {
+            probe.blockId = event.id(); probe.entered = new CountDownLatch(1); probe.release = new CountDownLatch(1);
+            var source = send(event);
+            try {
+                assertThat(probe.entered.await(15, TimeUnit.SECONDS)).isTrue();
+                assertThat(receipts(event)).isZero(); assertThat(committed(source)).isLessThanOrEqualTo(source.offset());
+            } finally { probe.release.countDown(); }
+            awaitCommitted(source);
+            assertThat(receipts(event)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT topic FROM processed_events WHERE event_id = ?", String.class, event.id()))
+                    .isEqualTo(ENGAGEMENT);
+        }
+        probe.blockId = null;
+        awaitCommitted(send(removed));
+        assertThat(jdbc.queryForList("SELECT list || ':' || present || ':' || version FROM profile_title_marks "
+                + "WHERE profile_id = ? AND content_id = ? ORDER BY list", String.class, f.profile, title))
+                .containsExactly("HIDDEN:true:2", "WATCHLIST:false:3");
+        // A redelivery of the old add is a duplicate and changes nothing.
+        awaitCommitted(send(added));
+        assertThat(receipts(added)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM profile_title_marks WHERE profile_id = ? AND present",
+                Integer.class, f.profile)).isEqualTo(1);
+    }
+
+    @Test @Order(8)
+    void malformedEngagementRecordIsParkedWithItsSourceTopicAndDoesNotBlockTheNextOne() throws Exception {
+        var poison = f.engagement(EngagementChange.Type.TITLE_HIDDEN, 1, f.content);
+        poison.payload().remove("contentId");
+        var valid = new IngestionFixtures().engagement(EngagementChange.Type.TITLE_HIDDEN, 1, UUID.randomUUID());
+        var source = send(poison); var following = send(valid);
+        assertThat(following.partition()).isEqualTo(source.partition());
+        waitForDead(source, "SCHEMA_INVALID");
+        assertThat(source.topic()).isEqualTo(ENGAGEMENT);
+        assertThat(jdbc.queryForObject("SELECT source_topic FROM dead_letters WHERE source_offset = ? AND source_topic = ?",
+                String.class, source.offset(), ENGAGEMENT)).isEqualTo(ENGAGEMENT);
+        awaitCommitted(following);
+        assertThat(receipts(valid)).isEqualTo(1);
+        assertThat(receipts(poison)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM profile_title_marks WHERE profile_id = ?", Integer.class,
+                UUID.fromString(valid.key()))).isEqualTo(1);
+    }
+
     RecordMetadata send(Event event) throws Exception {
         return producer.send(new ProducerRecord<>(event.topic().wireName(), 0, event.key(), event.json())).get(10, TimeUnit.SECONDS);
     }
@@ -242,6 +292,7 @@ class KafkaIngestionIntegrationTest {
             case CATALOG -> "SELECT count(*) FROM catalog_nodes WHERE content_id = ?";
             case PROFILES -> "SELECT count(*) FROM profiles WHERE profile_id = ?";
             case PLAYBACK -> "SELECT count(*) FROM playback_facts WHERE session_id = ?";
+            case ENGAGEMENT -> "SELECT count(*) FROM profile_title_marks WHERE profile_id = ?";
         };
         return jdbc.queryForObject(sql, Integer.class, UUID.fromString(event.key()));
     }
@@ -266,6 +317,7 @@ class KafkaIngestionIntegrationTest {
     long committed(RecordMetadata source) throws Exception {
         String group = switch (source.topic()) {
             case CATALOG -> "analytics-catalog-v1"; case PROFILES -> "analytics-profiles-v1"; case PLAYBACK -> "analytics-playback-v1";
+            case ENGAGEMENT -> "analytics-engagement-v1";
             default -> throw new IllegalArgumentException("Unknown source");
         };
         var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);

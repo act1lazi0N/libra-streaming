@@ -36,13 +36,60 @@ class BootstrapTest {
         assertThat(f.operations).containsExactly("profile:1", "save:PROFILES:1:0:false", "profile:2",
                 "save:PROFILES:2:0:true", "catalog:1", "save:CATALOG:1:0:false", "catalog:2",
                 "save:CATALOG:2:0:true", "playback:one", "save:PLAYBACK:1:0:false", "playback:two",
-                "save:PLAYBACK:2:0:true");
-        assertThat(f.saved).hasSize(6);
+                "save:PLAYBACK:2:0:true", "engagement:one", "save:ENGAGEMENT:1:0:false", "engagement:two",
+                "save:ENGAGEMENT:2:0:true");
+        assertThat(f.saved).hasSize(8);
         assertThat(f.saved.getFirst()).isEqualTo(new BootstrapProgress.Position(FIRST.toString(), 1, 0, false));
         assertThat(f.saved.get(1)).isEqualTo(new BootstrapProgress.Position(FIRST.toString(), 2, 0, true));
         assertThat(f.calls).containsExactly("PROFILES:null", "PROFILES:" + FIRST, "CATALOG:null", "CATALOG:" + FIRST,
-                "PLAYBACK:null", "PLAYBACK:cursor-one");
+                "PLAYBACK:null", "PLAYBACK:cursor-one", "ENGAGEMENT:null", "ENGAGEMENT:cursor-one");
         assertThat(report.sources().values()).allSatisfy(p -> assertThat(p.applied()).isEqualTo(2));
+    }
+
+    @Test
+    void engagementRunsLastAndEveryEventGoesThroughTheIntakeOfItsTopic() {
+        var f = new Fixture();
+        assertThat(List.of(BootstrapSource.values()).getLast()).isEqualTo(BootstrapSource.ENGAGEMENT);
+        f.bootstrap.run(1, 1);
+        assertThat(f.operations.getLast()).isEqualTo("save:ENGAGEMENT:2:0:true");
+        assertThat(f.operations.indexOf("engagement:one")).isGreaterThan(f.operations.indexOf("save:PLAYBACK:2:0:true"));
+        assertThat(f.intakeTopics).containsExactly(InputTopic.PLAYBACK, InputTopic.PLAYBACK, InputTopic.ENGAGEMENT,
+                InputTopic.ENGAGEMENT);
+        assertThat(f.progress.find(1, BootstrapSource.ENGAGEMENT)).contains(
+                new BootstrapProgress.Position("cursor-one", 2, 0, true));
+    }
+
+    @Test
+    void aRunIsNotCompleteUntilEngagementIsComplete() {
+        var f = new Fixture();
+        f.positions.put("1:PROFILES", new BootstrapProgress.Position("done", 1, 0, true));
+        f.positions.put("1:CATALOG", new BootstrapProgress.Position("done", 1, 0, true));
+        f.positions.put("1:PLAYBACK", new BootstrapProgress.Position("done", 1, 0, true));
+        assertThat(f.bootstrap.completed(1)).isFalse();
+        f.positions.put("1:ENGAGEMENT", new BootstrapProgress.Position("done", 1, 0, false));
+        assertThat(f.bootstrap.completed(1)).isFalse();
+        f.positions.put("1:ENGAGEMENT", new BootstrapProgress.Position("done", 1, 0, true));
+        assertThat(f.bootstrap.completed(1)).isTrue();
+    }
+
+    /** Review finding R4: against a Core without /events/engagement only that source stays incomplete, visibly. */
+    @Test
+    void aCoreWithoutTheEngagementReplayLeavesOnlyThatSourceIncomplete() {
+        var f = new Fixture();
+        f.failEngagement = true;
+        assertThatThrownBy(() -> f.bootstrap.run(1, 1)).hasMessage("CORE_STATUS");
+        for (BootstrapSource source : List.of(BootstrapSource.PROFILES, BootstrapSource.CATALOG, BootstrapSource.PLAYBACK)) {
+            assertThat(f.bootstrap.completed(1, source)).as(source.name()).isTrue();
+        }
+        assertThat(f.bootstrap.completed(1, BootstrapSource.ENGAGEMENT)).isFalse();
+        assertThat(f.bootstrap.completed(1)).isFalse();
+        assertThat(f.intakeTopics).doesNotContain(InputTopic.ENGAGEMENT);
+        // Once Core serves the replay, the next attempt finishes only the missing source.
+        f.failEngagement = false;
+        int earlierCalls = f.calls.size();
+        assertThat(f.bootstrap.run(1, 1).completed()).isTrue();
+        assertThat(f.calls.subList(earlierCalls, f.calls.size())).allMatch(call -> call.startsWith("ENGAGEMENT:"));
+        assertThat(f.bootstrap.completed(1, BootstrapSource.ENGAGEMENT)).isTrue();
     }
 
     @Test
@@ -84,7 +131,7 @@ class BootstrapTest {
             assertThat(p.applied()).isEqualTo(1);
             assertThat(p.rejected()).isEqualTo(1);
         });
-        assertThat(f.operations).contains("profile:2", "catalog:2", "playback:two");
+        assertThat(f.operations).contains("profile:2", "catalog:2", "playback:two", "engagement:two");
     }
 
     @ParameterizedTest
@@ -103,7 +150,8 @@ class BootstrapTest {
     void rejectsNextEqualToStoredCursorForEverySource(BootstrapSource source) {
         var f = new Fixture();
         f.invalidSource = source;
-        String cursor = source == BootstrapSource.PLAYBACK ? "cursor-one" : FIRST.toString();
+        String cursor = source == BootstrapSource.PLAYBACK || source == BootstrapSource.ENGAGEMENT ? "cursor-one"
+                : FIRST.toString();
         var position = new BootstrapProgress.Position(cursor, 1, 0, false);
         f.positions.put("1:" + source, position);
         assertThatThrownBy(() -> f.bootstrap.run(1, 1)).hasMessage("PAGE_WITHOUT_PROGRESS");
@@ -132,8 +180,9 @@ class BootstrapTest {
         final List<BootstrapProgress.Position> saved = new ArrayList<>();
         final List<String> calls = new ArrayList<>(), operations = new ArrayList<>();
         int transactionDepth;
-        boolean failSecondProfilePage, rejectFirst, emptyInvalidPage;
+        boolean failSecondProfilePage, rejectFirst, emptyInvalidPage, failEngagement;
         BootstrapSource invalidSource;
+        final List<InputTopic> intakeTopics = new ArrayList<>();
         final Transactions transactions = new Transactions() {
             @Override public <T> T inTransaction(Supplier<T> work) {
                 transactionDepth++;
@@ -177,11 +226,21 @@ class BootstrapTest {
                 return new CatalogPage(invalid && emptyInvalidPage ? List.of() : List.of(node(after == null ? FIRST : SECOND)),
                         invalid || after == null ? FIRST : null);
             }
-            @Override public PlaybackPage playback(String after, int limit) {
-                fetched(BootstrapSource.PLAYBACK, after);
-                boolean invalid = invalidSource == BootstrapSource.PLAYBACK;
-                return new PlaybackPage(invalid && emptyInvalidPage ? List.of()
-                        : List.of(new ReplayedEvent("session", after == null ? "one" : "two")),
+            @Override public EventPage playback(String after, int limit) {
+                return events(BootstrapSource.PLAYBACK, "session", "playback", after);
+            }
+            @Override public EventPage engagement(String after, int limit) {
+                if (failEngagement) {
+                    fetched(BootstrapSource.ENGAGEMENT, after);
+                    throw new SnapshotUnavailableException("CORE_STATUS");
+                }
+                return events(BootstrapSource.ENGAGEMENT, "profile", "engagement", after);
+            }
+            private EventPage events(BootstrapSource source, String key, String prefix, String after) {
+                fetched(source, after);
+                boolean invalid = invalidSource == source;
+                return new EventPage(invalid && emptyInvalidPage ? List.of()
+                        : List.of(new ReplayedEvent(key, prefix + ":" + (after == null ? "one" : "two"))),
                         invalid || after == null ? "cursor-one" : null);
             }
         };
@@ -202,12 +261,14 @@ class BootstrapTest {
                 return CatalogStore.Write.APPLIED;
             }
         };
-        final EventIntake intake = new EventIntake(null, null, null, null, null, null, null) {
+        final EventIntake intake = new EventIntake(null, null, null, null, null, null, null, null) {
             @Override public Outcome accept(InputTopic topic, String key, String json) {
-                assertThat(topic).isEqualTo(InputTopic.PLAYBACK);
-                assertThat(key).isEqualTo("session");
-                operations.add("playback:" + json);
-                if (rejectFirst && json.equals("one")) { throw EventRejection.schema("INVALID_EVENT"); }
+                assertThat(topic).isIn(InputTopic.PLAYBACK, InputTopic.ENGAGEMENT);
+                assertThat(key).isEqualTo(topic == InputTopic.PLAYBACK ? "session" : "profile");
+                assertThat(json).startsWith(topic == InputTopic.PLAYBACK ? "playback:" : "engagement:");
+                intakeTopics.add(topic);
+                operations.add(json);
+                if (rejectFirst && json.endsWith(":one")) { throw EventRejection.schema("INVALID_EVENT"); }
                 return Outcome.APPLIED;
             }
         };

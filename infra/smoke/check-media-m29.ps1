@@ -19,7 +19,7 @@
 # kills, pauses and restarts this project's own services while it drives the slice through the ingress.
 # -Milestone 36 skips phase 1 and runs media_m36_restart.py (check-media-m36.ps1 passes it): the retained-state
 # restart of the whole packaged stack takes Compose down without volumes, then up again with the same keys.
-param([string]$Python = 'python', [ValidateSet('29', '30', '33', '34', '36', 'RA03', 'RA04', 'RA05')][string]$Milestone = '29')
+param([string]$Python = 'python', [ValidateSet('29', '30', '33', '34', '36', 'RA03', 'RA04', 'RA05', 'RA06')][string]$Milestone = '29')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'assert-compose-removed.ps1')
 $repository = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -31,11 +31,14 @@ $compose = @('compose', '--project-name', $project, '--profile', 'full', '--env-
     '--file', (Join-Path $repository 'infra/compose.yaml'), '--file', (Join-Path $PSScriptRoot 'compose.media-m29.yaml'))
 # -Milestone RA04 (check-web-ra04.ps1) is the RA03 mode on the same stack, then the e2e/ra04 dashboard specs,
 # which read the qualified view the RA03 player produced. -Milestone RA05 (check-web-ra05.ps1) adds e2e/ra05, the
-# recommendation lists, after both.
+# recommendation lists, after both. -Milestone RA06 (check-analytics-ra06.ps1) builds the same stack and seed with the
+# Analytics bootstrap (Analytics->Core) enabled, then runs infra/smoke/analytics_ra06_engagement.py instead of the
+# browser: watchlist and "not interested" changes through Core, the real core.engagement.v1 topic and Analytics.
+$ra06 = $Milestone -eq 'RA06'
 $ra05 = $Milestone -eq 'RA05'
 $ra04 = $Milestone -in @('RA04', 'RA05')
-$ra03 = $Milestone -in @('RA03', 'RA04', 'RA05')
-$browser = $Milestone -in @('33', 'RA03', 'RA04', 'RA05')
+$ra03 = $Milestone -in @('RA03', 'RA04', 'RA05', 'RA06')
+$browser = $Milestone -in @('33', 'RA03', 'RA04', 'RA05', 'RA06')
 if ($Milestone -eq '33') { $compose += @('--file', (Join-Path $PSScriptRoot 'compose.browser-m33.yaml')) }
 if ($ra03) { $compose += @('--file', (Join-Path $PSScriptRoot 'compose.web-ra03.yaml')) }
 $ra03Work = Join-Path $verification 'ra03'
@@ -48,6 +51,7 @@ if ($browser) { $evidence = @(Join-Path $verification 'media-m33.json') }
 if ($ra03) { $evidence = @(Join-Path $verification 'web-ra03.json') }
 if ($ra04) { $evidence += Join-Path $verification 'web-ra04.json' }
 if ($ra05) { $evidence += Join-Path $verification 'web-ra05.json' }
+if ($ra06) { $evidence = @(Join-Path $verification 'analytics-ra06.json') }
 $faults = $Milestone -eq '34'
 if ($faults) { $evidence = @(Join-Path $verification 'media-m34.json') }
 $restart = $Milestone -eq '36'
@@ -104,7 +108,8 @@ try {
 
     if ($ra03) {
         # The product UI runs in the web image; the host needs the browser driver and ffmpeg for the seed clips only.
-        if (-not (Test-Path -LiteralPath (Join-Path $repository 'web/node_modules/@playwright/test/package.json'))) {
+        # RA06 drives no browser. Its Python driver, like the M34/M36 drivers, needs this environment for docker compose exec.
+        if (-not $ra06 -and -not (Test-Path -LiteralPath (Join-Path $repository 'web/node_modules/@playwright/test/package.json'))) {
             throw 'Run pnpm install in web/ before the RA03 browser acceptance.'
         }
         if (-not ((Get-Command ffmpeg -ErrorAction SilentlyContinue) -or $env:LIBRA_FFMPEG_PATH)) {
@@ -217,6 +222,15 @@ try {
         Set-Smoke 'CORE_ANALYTICS_PUBLIC_KEY' $analytics[1]
         Set-Smoke 'CORE_ANALYTICS_KEY_ID' 'ra03-core-analytics'
     }
+    if ($ra06) {
+        # RA06: Analytics' own key for its bootstrap reads of Core (core-internal-analytics.v1), the engagement replay
+        # included; Core receives only the public half.
+        $bootstrap = Pair
+        Set-Smoke 'ANALYTICS_BOOTSTRAP_ENABLED' 'true'
+        Set-Smoke 'ANALYTICS_BOOTSTRAP_PRIVATE_KEY' $bootstrap[0]
+        Set-Smoke 'ANALYTICS_BOOTSTRAP_PUBLIC_KEY' $bootstrap[1]
+        Set-Smoke 'ANALYTICS_BOOTSTRAP_KEY_ID' 'ra06-analytics-bootstrap'
+    }
     Invoke-Compose config --quiet
     $started = $true
     $services = @('postgres', 'kafka', 'mailpit', 'seaweedfs', 's3-gateway', 'core', 'media', 'nginx')
@@ -241,6 +255,12 @@ try {
         if ($ra04) { Set-Smoke 'LIBRA_RA04_EVIDENCE' $evidence[1] }
         if ($ra05) { Set-Smoke 'LIBRA_RA05_EVIDENCE' $evidence[2] }
         if ($env:LIBRA_VERIFY_RUN_ID) { Set-Smoke 'LIBRA_RA03_RUN_ID' $env:LIBRA_VERIFY_RUN_ID }
+        if ($ra06) {
+            & $Python infra/smoke/analytics_ra06_engagement.py --base-url "http://$ingress" --seed $seedFile `
+                --evidence $evidence[0] --compose-json (ConvertTo-Json -Compress -InputObject $compose)
+            if ($LASTEXITCODE -ne 0) { throw 'RA06 engagement acceptance failed.' }
+            return
+        }
         # Node and Chrome get the page's address, the mail address, the seed file's path and the evidence path. The
         # administrator password lives in the seed file the specs need; every other variable, the generated private
         # keys among them, is withheld for the run and restored for Compose's own cleanup.

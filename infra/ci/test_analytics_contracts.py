@@ -16,6 +16,9 @@ MANIFEST = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
 PLAYBACK = "events/core-playback-progress.v1.schema.json"
 CATALOG = "events/core-catalog-publication.v1.schema.json"
 PROFILE = "events/core-profile-lifecycle.v1.schema.json"
+# RA06.1: a new topic appended to the V1 corpus; frozen from its first release like the others.
+ENGAGEMENT = "events/core-engagement.v1.schema.json"
+EVENT_CONTRACTS = (PLAYBACK, CATALOG, PROFILE, ENGAGEMENT)
 HTTP = "http/analytics-internal.v1.json"
 SCHEMAS = "#/components/schemas/"
 
@@ -46,6 +49,8 @@ FROZEN = {
         "properties": ["active", "contentId", "kind", "ordinal", "parentId", "published"], "closed": True}},
     PROFILE: {"types": ["ProfileCreated", "ProfileDeleted", "ProfileUpdated"], "payload": {
         "properties": ["accountId", "profileId"], "closed": True}},
+    ENGAGEMENT: {"types": ["TitleHidden", "TitleUnhidden", "WatchlistItemAdded", "WatchlistItemRemoved"], "payload": {
+        "properties": ["accountId", "contentId", "profileId"], "closed": True}},
     "RecommendationQuery": {"properties": ["accountId", "limit", "profileId"], "closed": True},
     "CandidateResponse": {"properties": ["contentIds", "profileId", "updatedAt"], "closed": True},
     "StatisticsQuery": {"properties": ["from", "to"], "closed": True},
@@ -61,6 +66,7 @@ FROZEN_SHA256 = {
     PLAYBACK: "3fb02973cec721a1a800d1e84061b342538e5ca18d11eca19d34edd2669e26c9",
     CATALOG: "317ea5f0988798f5c3b6b3a10e842e5a46c7f7c0dc4a85da90c04d28314afd00",
     PROFILE: "1ebe0202ed28df6f342be778ba87f2ff5037a1eb4ef879e9c41acc40a7ff809e",
+    ENGAGEMENT: "7cd78ad597c7d99f058f270376f446e796badf10eb317d050041268d4e0e2c2b",
     "RecommendationQuery": "2cb1a9225425af670a3f0b99bda07906d77d61e23dca42304f6271f42f4b83ab",
     "CandidateResponse": "babee100230bb642fb97f4b1b867f4b38d0bdcc78f85418e282e5fdb258c3575",
     "StatisticsQuery": "10dbd62a91722f5774b3e68e11daef3bce35f5df266a6e57048a17744aae4407",
@@ -79,7 +85,7 @@ def digest(value):
 def v1_subschemas():
     api = load(HTTP)
     catalog = load("http/core-catalog-profiles.v1.json")["components"]["schemas"]
-    parts = {name: load(name) for name in ("events/core-event-envelope.v1.schema.json", PLAYBACK, CATALOG, PROFILE)}
+    parts = {name: load(name) for name in ("events/core-event-envelope.v1.schema.json", *EVENT_CONTRACTS)}
     parts.update({name: api["components"]["schemas"][name] for name in (
         "RecommendationQuery", "CandidateResponse", "StatisticsQuery", "StatisticsResponse", "Problem")})
     parts["operations"] = {path: {**{key: item["post"][key] for key in (
@@ -133,7 +139,7 @@ class AnalyticsContractGateTest(unittest.TestCase):
         targets = {}
         for entry in MANIFEST["fixtures"]:
             targets.setdefault((entry["contract"], entry.get("pointer")), set()).add(entry["expect"])
-        expected = [(PLAYBACK, None), (CATALOG, None), (PROFILE, None)] + [
+        expected = [(contract, None) for contract in EVENT_CONTRACTS] + [
             (HTTP, SCHEMAS + name) for name in ("RecommendationQuery", "CandidateResponse", "StatisticsQuery",
                                                 "StatisticsResponse", "Problem")]
         self.assertEqual(sorted(expected, key=str), sorted(targets, key=str))
@@ -142,7 +148,7 @@ class AnalyticsContractGateTest(unittest.TestCase):
             self.assertIn("schema-invalid", expectations, target)
 
     def test_every_core_event_type_and_endpoint_is_pinned_to_real_core_output(self):
-        for contract in (PLAYBACK, CATALOG, PROFILE):
+        for contract in EVENT_CONTRACTS:
             types, _ = event_parts(contract)
             produced = set()
             for entry in MANIFEST["fixtures"]:
@@ -174,7 +180,7 @@ class AnalyticsContractGateTest(unittest.TestCase):
             self.assertEqual(entry["coreOutcome"] == "ANALYTICS", "coreItems" in entry, entry["id"])
 
     def test_v1_surface_is_frozen(self):
-        for contract in (PLAYBACK, CATALOG, PROFILE):
+        for contract in EVENT_CONTRACTS:
             types, payload = event_parts(contract)
             actual = surface(payload)
             self.assertEqual(FROZEN[contract]["types"], types, contract)

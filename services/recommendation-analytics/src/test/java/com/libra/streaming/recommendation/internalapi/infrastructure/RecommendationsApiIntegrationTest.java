@@ -22,6 +22,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.annotation.DirtiesContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -62,7 +63,7 @@ class RecommendationsApiIntegrationTest extends InternalApiFixture {
 
     private void clearFacts() {
         jdbc.execute("TRUNCATE profile_watch_days, statistics_account_days, playback_facts, playback_sessions, "
-                + "processed_events, catalog_nodes, profiles");
+                + "processed_events, catalog_nodes, profiles, profile_title_marks");
     }
 
     @Test
@@ -74,8 +75,45 @@ class RecommendationsApiIntegrationTest extends InternalApiFixture {
     void playbackAndCatalogWithoutProfilesRemainNotReady() throws Exception {
         confirm(InputTopic.PLAYBACK, InputTopic.CATALOG);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM input_checkpoints WHERE confirmed_at IS NULL",
-                Integer.class)).isEqualTo(1);
+                Integer.class)).isEqualTo(2);
         problem(query(body(account, profile, 20)), 503, "ANALYTICS_NOT_READY");
+    }
+
+    @Test
+    void anUnconfirmedEngagementCheckpointKeepsRecommendationsNotReady() throws Exception {
+        events.profile(account, profile, false);
+        confirm(InputTopic.PLAYBACK, InputTopic.CATALOG, InputTopic.PROFILES);
+        assertThat(jdbc.queryForList("SELECT topic FROM input_checkpoints WHERE confirmed_at IS NULL", String.class))
+                .containsExactly("core.engagement.v1");
+        problem(query(body(account, profile, 20)), 503, "ANALYTICS_NOT_READY");
+        confirm(InputTopic.ENGAGEMENT);
+        assertThat(query(body(account, profile, 20)).getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    void aTitleMarkedNotInterestedIsAbsentForThatProfileOnlyAndReturnsAfterUnhide() throws Exception {
+        UUID hidden = movie("drama", at);
+        UUID kept = movie("drama", at.plusSeconds(10));
+        UUID otherProfile = UUID.randomUUID();
+        events.profile(account, profile, false);
+        events.profile(account, otherProfile, false);
+        events.watch(UUID.randomUUID(), UUID.randomUUID(), hidden, 30000, 30000, at);
+        ready();
+        assertThat(ids(account, profile, 20)).containsExactly(hidden, kept);
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 1, hidden);
+        assertThat(ids(account, profile, 20)).containsExactly(kept);
+        assertThat(ids(account, otherProfile, 20)).containsExactly(hidden, kept);
+        // A watchlist mark of the hidden title and of the kept one changes nothing.
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_ADDED, 2, hidden);
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_ADDED, 3, kept);
+        assertThat(ids(account, profile, 20)).containsExactly(kept);
+        // Another account asking for the same profile id is a cold start and does not see the marks.
+        assertThat(ids(UUID.randomUUID(), profile, 20)).containsExactly(hidden, kept);
+        events.mark(account, profile, EngagementChange.Type.TITLE_UNHIDDEN, 4, hidden);
+        assertThat(ids(account, profile, 20)).containsExactly(hidden, kept);
+        // The title the profile hid is also gone from a limit-1 answer: the next title takes the position.
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 5, hidden);
+        assertThat(ids(account, profile, 1)).containsExactly(kept);
     }
 
     @Test
@@ -216,7 +254,7 @@ class RecommendationsApiIntegrationTest extends InternalApiFixture {
         assertThat(ids(account, profile, 20)).containsExactly(y, x);
     }
 
-    private void ready() { confirm(InputTopic.PLAYBACK, InputTopic.CATALOG, InputTopic.PROFILES); }
+    private void ready() { confirm(InputTopic.PLAYBACK, InputTopic.CATALOG, InputTopic.PROFILES, InputTopic.ENGAGEMENT); }
 
     private void confirm(InputTopic... topics) {
         checkpointWrites = true;

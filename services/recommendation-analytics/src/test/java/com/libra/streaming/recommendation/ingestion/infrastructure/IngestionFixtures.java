@@ -1,6 +1,7 @@
 package com.libra.streaming.recommendation.ingestion.infrastructure;
 
 import com.libra.streaming.recommendation.freshness.domain.InputTopic;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -74,6 +75,19 @@ public final class IngestionFixtures {
         event.root.put("aggregateVersion", sequence).put("occurredAt", BASE.plusSeconds(sequence).toString());
         event.payload().put("sequence", sequence).put("positionMs", total).put("acceptedWatchedMs", increment)
                 .put("totalWatchedMs", total).put("qualified", total >= 30000); return event;
+    }
+    /** One engagement change of {@link #profile} at the profile's engagement {@code version}. */
+    public Event engagement(EngagementChange.Type type, long version, UUID contentId) {
+        String file = switch (type) {
+            case WATCHLIST_ADDED -> "engagement-watchlist-added";
+            case WATCHLIST_REMOVED -> "engagement-watchlist-removed";
+            case TITLE_HIDDEN -> "engagement-title-hidden";
+            case TITLE_UNHIDDEN -> "engagement-title-unhidden";
+        };
+        var event = template(InputTopic.ENGAGEMENT, file);
+        event.root.put("aggregateVersion", version).put("occurredAt", BASE.plusSeconds(version).toString());
+        event.payload().put("contentId", contentId.toString());
+        return event;
     }
     static Path directory() {
         for (Path current = Path.of("").toAbsolutePath(); current != null; current = current.getParent()) {

@@ -1,5 +1,7 @@
 package com.libra.streaming.recommendation.recommendations.infrastructure;
 
+import com.libra.streaming.recommendation.engagement.application.EngagementStore;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.recommendations.application.CandidateStore;
 import com.libra.streaming.recommendation.recommendations.domain.TitleCandidate;
 import java.sql.Array;
@@ -37,8 +39,12 @@ class JdbcCandidateStore implements CandidateStore {
             """;
 
     private final JdbcTemplate jdbc;
+    private final EngagementStore engagement;
 
-    JdbcCandidateStore(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    JdbcCandidateStore(JdbcTemplate jdbc, EngagementStore engagement) {
+        this.jdbc = jdbc;
+        this.engagement = engagement;
+    }
 
     @Override
     public List<TitleCandidate> titles() {
@@ -75,6 +81,12 @@ class JdbcCandidateStore implements CandidateStore {
             viewers.put(row.getObject("title_id", UUID.class), row.getLong("viewers"));
         }, Timestamp.from(since));
         return Map.copyOf(viewers);
+    }
+
+    /** The engagement projection's HIDDEN list (RA06.2), read through its own store. */
+    @Override
+    public Set<UUID> hidden(UUID accountId, UUID profileId) {
+        return engagement.titles(accountId, profileId, EngagementChange.TitleList.HIDDEN);
     }
 
     @Override

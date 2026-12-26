@@ -2,6 +2,8 @@ package com.libra.streaming.core.integration.analytics;
 
 import com.libra.streaming.core.TestIdentityProperties;
 import com.libra.streaming.core.catalog.*;
+import com.libra.streaming.core.community.HiddenTitleService;
+import com.libra.streaming.core.community.WatchlistService;
 import com.libra.streaming.core.events.infrastructure.EventEnvelope;
 import com.libra.streaming.core.identity.IdentityPrincipal;
 import com.libra.streaming.core.integration.delivery.DeliveryStore;
@@ -63,6 +65,8 @@ class AnalyticsEventContractIntegrationTest {
     @Autowired MediaProjectionService media;
     @Autowired ProfileService profiles;
     @Autowired PlaybackService playback;
+    @Autowired WatchlistService watchlist;
+    @Autowired HiddenTitleService hidden;
     @Autowired DeliveryStore delivery;
     @Autowired PlatformTransactionManager transactions;
     @Autowired ObjectMapper mapper;
@@ -133,6 +137,32 @@ class AnalyticsEventContractIntegrationTest {
             assertRecord(jobs, "playback-" + sequence, session, "PlaybackProgressAccepted", values, corr, at.get(sequence), sequence);
         }
         assertThat(checked).containsExactlyInAnyOrderElementsOf(producers("playback-"));
+        assertDistinctEventIds(jobs);
+    }
+
+    @Test void engagementRecordsEqualTheContractFixtures() {
+        var movie = publish(ready(create(Kind.MOVIE, null, null)), UUID.randomUUID());
+        UUID profile = profiles.list(viewer).getFirst().id();
+        var corr = new HashMap<String, UUID>();
+        Instant at = clock.instant();
+        // One profile, one title, four real changes: versions 1..4 in this order.
+        watchlist.add(viewer, profile, movie.id(), correlation(corr, "engagement-watchlist-added"));
+        watchlist.remove(viewer, profile, movie.id(), correlation(corr, "engagement-watchlist-removed"));
+        hidden.hide(viewer, profile, movie.id(), correlation(corr, "engagement-title-hidden"));
+        hidden.unhide(viewer, profile, movie.id(), correlation(corr, "engagement-title-unhidden"));
+        // Repeats change nothing and so add no record.
+        watchlist.remove(viewer, profile, movie.id(), UUID.randomUUID());
+        hidden.unhide(viewer, profile, movie.id(), UUID.randomUUID());
+
+        var jobs = drain();
+        var values = Map.of("accountId", viewer.accountId().toString(), "profileId", profile.toString(),
+                "movieId", movie.id().toString());
+        assertRecord(jobs, "engagement-watchlist-added", profile, "WatchlistItemAdded", values, corr, at, 1);
+        assertRecord(jobs, "engagement-watchlist-removed", profile, "WatchlistItemRemoved", values, corr, at, 2);
+        assertRecord(jobs, "engagement-title-hidden", profile, "TitleHidden", values, corr, at, 3);
+        assertRecord(jobs, "engagement-title-unhidden", profile, "TitleUnhidden", values, corr, at, 4);
+        assertThat(jobs.stream().filter(job -> job.topic().equals("core.engagement.v1")).toList()).hasSize(4);
+        assertThat(checked).containsExactlyInAnyOrderElementsOf(producers("engagement-"));
         assertDistinctEventIds(jobs);
     }
 

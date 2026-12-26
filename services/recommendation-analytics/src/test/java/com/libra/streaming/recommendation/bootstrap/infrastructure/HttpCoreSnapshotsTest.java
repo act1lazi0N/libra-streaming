@@ -85,12 +85,16 @@ class HttpCoreSnapshotsTest {
         body = "{\"events\":[],\"next\":null}";
         client.playback(null, 6);
         client.playback(CURSOR, 7);
+        client.engagement(null, 8);
+        client.engagement(CURSOR, 9);
         assertThat(requests).extracting(Request::path).containsExactly(
                 "/internal/v1/analytics/snapshots/profiles", "/internal/v1/analytics/snapshots/profiles",
                 "/internal/v1/analytics/snapshots/catalog", "/internal/v1/analytics/snapshots/catalog",
-                "/internal/v1/analytics/events/playback", "/internal/v1/analytics/events/playback");
+                "/internal/v1/analytics/events/playback", "/internal/v1/analytics/events/playback",
+                "/internal/v1/analytics/events/engagement", "/internal/v1/analytics/events/engagement");
         assertThat(requests).extracting(Request::query).containsExactly("limit=2", "after=" + ID + "&limit=3",
-                "limit=4", "after=" + ID + "&limit=5", "limit=6", "after=" + CURSOR + "&limit=7");
+                "limit=4", "after=" + ID + "&limit=5", "limit=6", "after=" + CURSOR + "&limit=7", "limit=8",
+                "after=" + CURSOR + "&limit=9");
         var ids = new java.util.HashSet<String>();
         for (Request request : requests) {
             assertThat(request.method()).isEqualTo("GET");
@@ -141,6 +145,39 @@ class HttpCoreSnapshotsTest {
             assertThat(item.key()).isEqualTo("arbitrary-key");
             assertThat(JSON.readTree(item.json())).isEqualTo(JSON.readTree(event));
         });
+    }
+
+    @Test
+    void replaysEngagementObjectsLikePlaybackWithoutValidatingTheirPayloads() {
+        String event = "{\"aggregateId\":\"arbitrary-key\",\"payload\":\"invalid-for-intake\",\"extra\":true}";
+        body = "{\"events\":[" + event + "],\"next\":\"" + CURSOR + "\"}";
+        var page = client.engagement(null, 1);
+        assertThat(page.next()).isEqualTo(CURSOR);
+        assertThat(page.events()).singleElement().satisfies(item -> {
+            assertThat(item.key()).isEqualTo("arbitrary-key");
+            assertThat(JSON.readTree(item.json())).isEqualTo(JSON.readTree(event));
+        });
+        assertThat(requests).extracting(Request::path).containsExactly("/internal/v1/analytics/events/engagement");
+        body = "{\"events\":[],\"next\":null}";
+        assertThat(client.engagement(CURSOR, 1).next()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"events\":[17],\"next\":null}", "{\"events\":[{}],\"next\":null}",
+            "{\"events\":[{\"aggregateId\":17}],\"next\":null}",
+            "{\"events\":[],\"next\":\"bad-cursor\"}", "{\"events\":[],\"next\":null,\"extra\":true}"})
+    void rejectsInvalidEngagementPageShape(String invalid) {
+        body = invalid;
+        fails("CORE_BODY", () -> client.engagement(null, 1));
+    }
+
+    @Test
+    void engagementRejectsBadCursorsNextOnShortPageAndFailedStatuses() {
+        body = "{\"events\":[{\"aggregateId\":\"key\"}],\"next\":\"" + CURSOR + "\"}";
+        fails("CORE_BODY", () -> client.engagement(null, 2));
+        fails("CORE_BODY", () -> client.engagement("bad-cursor", 1));
+        status = 500;
+        fails("CORE_STATUS", () -> client.engagement(null, 1));
     }
 
     @ParameterizedTest

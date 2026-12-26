@@ -49,6 +49,20 @@ public final class RecommendationFixtures {
         accept(event);
     }
 
+    public Event engagement(UUID account, UUID profile, com.libra.streaming.recommendation.ingestion.domain.EngagementChange.Type type,
+            long version, UUID content) {
+        var event = new IngestionFixtures().engagement(type, version, content);
+        event.root().put("aggregateId", profile.toString());
+        event.payload().put("accountId", account.toString()).put("profileId", profile.toString());
+        return event;
+    }
+
+    /** Applies one engagement change of the profile at the profile's engagement {@code version}. */
+    public void mark(UUID account, UUID profile, com.libra.streaming.recommendation.ingestion.domain.EngagementChange.Type type,
+            long version, UUID content) {
+        accept(engagement(account, profile, type, version, content));
+    }
+
     public Event playback(UUID account, UUID profile, UUID content, UUID session, long sequence,
             long increment, long total, long position, Instant at) {
         var event = new IngestionFixtures().playback(sequence, increment, total);

@@ -71,13 +71,16 @@ class AnalyticsPersistenceIntegrationTest {
     void emptyDatabaseMigratesToExactlyTheVersionedSchema() {
         flyway.validate();
         assertThat(jdbc.queryForList("SELECT version || ':' || success FROM flyway_schema_history ORDER BY installed_rank",
-                String.class)).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true");
+                String.class)).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true", "9:true");
         assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' "
-                + "ORDER BY table_name", String.class)).containsExactly("bootstrap_progress", "catalog_nodes", "dead_letters", "flyway_schema_history", "input_checkpoints", "playback_facts", "playback_sessions", "processed_events", "profile_watch_days", "profiles", "statistics_account_days");
+                + "ORDER BY table_name", String.class)).containsExactly("bootstrap_progress", "catalog_nodes", "dead_letters", "flyway_schema_history", "input_checkpoints", "playback_facts", "playback_sessions", "processed_events", "profile_title_marks", "profile_watch_days", "profiles", "statistics_account_days");
         assertThat(jdbc.queryForObject("SELECT current_database()", String.class)).isEqualTo("analytics_persistence");
         assertThat(jdbc.queryForObject("SELECT version()", String.class)).startsWith("PostgreSQL 18");
         assertThat(jdbc.queryForList("SELECT topic FROM input_checkpoints WHERE confirmed_at IS NULL ORDER BY topic",
-                String.class)).containsExactly("core.catalog.v1", "core.playback.v1", "core.profiles.v1");
+                String.class)).containsExactly("core.catalog.v1", "core.engagement.v1", "core.playback.v1", "core.profiles.v1");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM input_checkpoints", Integer.class)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT confirmed_at FROM input_checkpoints WHERE topic = 'core.engagement.v1'",
+                java.sql.Timestamp.class)).isNull();
     }
 
     @Test
@@ -107,7 +110,56 @@ class AnalyticsPersistenceIntegrationTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
         assertThatThrownBy(() -> jdbc.update("INSERT INTO input_checkpoints (topic) VALUES ('core.playback.v1')"))
                 .isInstanceOf(DataIntegrityViolationException.class);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM input_checkpoints", Integer.class)).isEqualTo(3);
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO input_checkpoints (topic) VALUES ('core.engagement.v1')"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM input_checkpoints", Integer.class)).isEqualTo(4);
+    }
+
+    @Test
+    void theEngagementTopicIsAcceptedWhereverTopicsAreChecked() {
+        UUID event = UUID.randomUUID();
+        jdbc.update("INSERT INTO processed_events (event_id, topic, event_type, aggregate_id, aggregate_version, "
+                + "processed_at) VALUES (?, 'core.engagement.v1', 'TitleHidden', ?, 1, now())", event, UUID.randomUUID());
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO processed_events (event_id, topic, event_type, aggregate_id, "
+                + "aggregate_version, processed_at) VALUES (?, 'core.unknown.v1', 'TitleHidden', ?, 1, now())",
+                UUID.randomUUID(), UUID.randomUUID())).isInstanceOf(DataIntegrityViolationException.class);
+        jdbc.update("INSERT INTO dead_letters (id, dlt_partition, dlt_offset, source_topic, source_partition, "
+                + "source_offset, event_key, event_body, reason, received_at) VALUES (?, 0, 910001, 'core.engagement.v1', "
+                + "0, 910001, 'key', '{}', 'SCHEMA_INVALID', now())", UUID.randomUUID());
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO dead_letters (id, dlt_partition, dlt_offset, source_topic, "
+                + "source_partition, source_offset, event_key, event_body, reason, received_at) VALUES (?, 0, 910002, "
+                + "'core.unknown.v1', 0, 910002, 'key', '{}', 'SCHEMA_INVALID', now())", UUID.randomUUID()))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        long generation = 910_003;
+        jdbc.update("INSERT INTO bootstrap_progress (generation, source, started_at, updated_at) "
+                + "VALUES (?, 'ENGAGEMENT', now(), now())", generation);
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO bootstrap_progress (generation, source, started_at, "
+                + "updated_at) VALUES (?, 'WATCHLIST', now(), now())", generation))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        jdbc.update("DELETE FROM bootstrap_progress WHERE generation = ?", generation);
+        jdbc.update("DELETE FROM dead_letters WHERE dlt_offset = 910001");
+        jdbc.update("DELETE FROM processed_events WHERE event_id = ?", event);
+    }
+
+    @Test
+    void profileTitleMarksRefuseAnUnknownListAndAnInvalidVersion() {
+        UUID profile = UUID.randomUUID(), account = UUID.randomUUID(), title = UUID.randomUUID();
+        String insert = "INSERT INTO profile_title_marks (profile_id, list, content_id, account_id, present, version, "
+                + "changed_at) VALUES (?, ?, ?, ?, true, ?, now())";
+        jdbc.update(insert, profile, "WATCHLIST", title, account, 1);
+        jdbc.update(insert, profile, "HIDDEN", title, account, 1);
+        assertThatThrownBy(() -> jdbc.update(insert, profile, "FAVOURITES", title, account, 1))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update(insert, profile, "watchlist", UUID.randomUUID(), account, 1))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update(insert, profile, "HIDDEN", UUID.randomUUID(), account, 0))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        // One row per profile, list and title.
+        assertThatThrownBy(() -> jdbc.update(insert, profile, "HIDDEN", title, account, 2))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM profile_title_marks WHERE profile_id = ?", Integer.class,
+                profile)).isEqualTo(2);
+        jdbc.update("DELETE FROM profile_title_marks WHERE profile_id = ?", profile);
     }
 
     @Test

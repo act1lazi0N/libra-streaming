@@ -66,8 +66,8 @@ public class AnalyticsReadAccess {
         }
     }
     /**
-     * Keeps, in Analytics' order, the titles Core can still show and recommend, up to {@code limit}, with the reason
-     * Analytics gave. When Analytics failed, or none of its titles is visible, the fallback is honest: Core's newest
+     * Keeps, in Analytics' order, the titles Core can still show and recommend and the profile has not hidden (RA06.2),
+     * up to {@code limit}, with the reason Analytics gave. When Analytics failed, or none of its titles is visible, the fallback is honest: Core's newest
      * titles labelled NEWLY_PUBLISHED for the lists that hold new titles, and nothing for popular and similar, for which
      * Core has no data of its own.
      */
@@ -85,8 +85,9 @@ public class AnalyticsReadAccess {
             }
             var reasons = new HashMap<UUID, Reason>();
             value.items().forEach(item -> reasons.put(item.contentId(), item.reason()));
-            var visible = catalog.recommendedCandidates(value.items().stream().map(RecommendedTitle::contentId).toList(),
-                    limit);
+            var hidden = hiddenTitles(profileId);
+            var visible = catalog.recommendedCandidates(value.items().stream().map(RecommendedTitle::contentId)
+                    .filter(id -> !hidden.contains(id)).toList(), limit);
             if (!visible.isEmpty()) {
                 return new RecommendationList(Source.ANALYTICS, null, name, value.algorithmVersion(), value.updatedAt(),
                         visible.stream().map(view -> new ListItem(view, reasons.get(view.id()))).toList());
@@ -94,7 +95,8 @@ public class AnalyticsReadAccess {
             reason = Failure.NO_VISIBLE_CANDIDATES;
         }
         List<ListItem> fallback = list == ListKind.PERSONAL || list == ListKind.NEW
-                ? catalog.newestRecommendable(limit).stream().map(view -> new ListItem(view, Reason.NEWLY_PUBLISHED)).toList()
+                ? catalog.newestRecommendable(limit, profileId).stream()
+                        .map(view -> new ListItem(view, Reason.NEWLY_PUBLISHED)).toList()
                 : List.of();
         return new RecommendationList(Source.FALLBACK, reason, name, null, null, fallback);
     }
@@ -103,11 +105,21 @@ public class AnalyticsReadAccess {
         requireProfile(actor, profileId);
         Failure reason = response.failure();
         if (reason == null) {
-            var items = catalog.recommendedCandidates(response.value().contentIds(), limit);
+            var hidden = hiddenTitles(profileId);
+            var items = catalog.recommendedCandidates(response.value().contentIds().stream()
+                    .filter(id -> !hidden.contains(id)).toList(), limit);
             if (!items.isEmpty()) { return new Recommendations(Source.ANALYTICS, null, response.value().updatedAt(), items); }
             reason = Failure.NO_VISIBLE_CANDIDATES;
         }
-        return new Recommendations(Source.FALLBACK, reason, null, catalog.newestRecommendable(limit));
+        return new Recommendations(Source.FALLBACK, reason, null, catalog.newestRecommendable(limit, profileId));
+    }
+    /**
+     * The profile's "not interested" titles (RA06.2), read in the transaction that projects the answer: a hide that
+     * committed before it takes effect even when Analytics has not processed the event yet.
+     */
+    private java.util.Set<UUID> hiddenTitles(UUID profileId) {
+        return new java.util.HashSet<>(jdbc.queryForList("SELECT content_id FROM hidden_titles WHERE profile_id = ?",
+                UUID.class, profileId));
     }
     private void requireProfile(IdentityPrincipal actor, UUID profileId) {
         access.lockCurrent(actor, false);

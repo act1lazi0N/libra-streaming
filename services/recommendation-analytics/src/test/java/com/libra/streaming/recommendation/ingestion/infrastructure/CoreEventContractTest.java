@@ -51,7 +51,7 @@ class CoreEventContractTest {
 
     static String key(InputTopic topic) {
         return MANIFEST.path("placeholders").path(switch (topic) {
-            case PLAYBACK -> "sessionId"; case CATALOG -> "contentId"; case PROFILES -> "profileId";
+            case PLAYBACK -> "sessionId"; case CATALOG -> "contentId"; case PROFILES, ENGAGEMENT -> "profileId";
         }).stringValue();
     }
 
@@ -84,9 +84,9 @@ class CoreEventContractTest {
                 }
             }));
         }
-        assertThat(tests).hasSize(32);
+        assertThat(tests).hasSize(41);
         assertThat(counts).containsExactlyInAnyOrderEntriesOf(Map.of(InputTopic.PLAYBACK, 14,
-                InputTopic.CATALOG, 11, InputTopic.PROFILES, 7));
+                InputTopic.CATALOG, 11, InputTopic.PROFILES, 7, InputTopic.ENGAGEMENT, 9));
         return tests;
     }
 
@@ -113,6 +113,27 @@ class CoreEventContractTest {
         assertThat(profile.accountId()).isEqualTo(UUID.fromString(MANIFEST.path("placeholders").path("accountId").stringValue()));
         assertThat(profile.type()).isEqualTo(ProfileChange.Type.CREATED);
         assertThat(profile.envelope().occurredAt()).isEqualTo(Instant.parse(MANIFEST.path("placeholders").path("occurredAt").stringValue()));
+    }
+
+    @Test
+    void engagementTemplatesDecodeToTheirListAndPresence() {
+        var expected = Map.of("engagement-watchlist-added", EngagementChange.Type.WATCHLIST_ADDED,
+                "engagement-watchlist-removed", EngagementChange.Type.WATCHLIST_REMOVED,
+                "engagement-title-hidden", EngagementChange.Type.TITLE_HIDDEN,
+                "engagement-title-unhidden", EngagementChange.Type.TITLE_UNHIDDEN);
+        for (var entry : new TreeMap<>(expected).entrySet()) {
+            var change = (EngagementChange) DECODER.decode(InputTopic.ENGAGEMENT, key(InputTopic.ENGAGEMENT),
+                    template(entry.getKey()));
+            assertThat(change.type()).isEqualTo(entry.getValue());
+            assertThat(change.profileId()).isEqualTo(UUID.fromString(key(InputTopic.ENGAGEMENT)));
+            assertThat(change.accountId()).isEqualTo(UUID.fromString(MANIFEST.path("placeholders").path("accountId").stringValue()));
+            assertThat(change.contentId()).isEqualTo(UUID.fromString(MANIFEST.path("placeholders").path("movieId").stringValue()));
+            assertThat(change.topic()).isEqualTo(InputTopic.ENGAGEMENT);
+        }
+        assertThat(EngagementChange.Type.TITLE_HIDDEN.list()).isEqualTo(EngagementChange.TitleList.HIDDEN);
+        assertThat(EngagementChange.Type.WATCHLIST_REMOVED.list()).isEqualTo(EngagementChange.TitleList.WATCHLIST);
+        assertThat(EngagementChange.Type.TITLE_UNHIDDEN.present()).isFalse();
+        assertThat(EngagementChange.Type.WATCHLIST_ADDED.present()).isTrue();
     }
 
     @Test

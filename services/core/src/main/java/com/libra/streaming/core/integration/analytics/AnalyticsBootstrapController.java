@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * core-internal-analytics.v1 (RA02.4): Analytics' bootstrap reads. Reachable only through the internal service
+ * core-internal-analytics.v1 (RA02.4, engagement replay RA06.1): Analytics' bootstrap reads. Reachable only through the internal service
  * chain with Analytics' pinned key and scope {@code analytics.bootstrap:read}; Nginx does not route {@code /internal/}.
  */
 @RestController
@@ -34,9 +34,16 @@ public class AnalyticsBootstrapController {
     }
 
     @GetMapping("/events/playback")
-    ResponseEntity<AnalyticsBootstrapStore.PlaybackPage> playback(@RequestParam(required = false) String after,
+    ResponseEntity<AnalyticsBootstrapStore.EventPage> playback(@RequestParam(required = false) String after,
             @RequestParam(required = false) String limit) {
         return ok(store.playback(after, limit(limit)));
+    }
+
+    /** RA06.1 (contract 1.1.0): {@code core.engagement.v1} events, same order, cursor and limits as playback. */
+    @GetMapping("/events/engagement")
+    ResponseEntity<AnalyticsBootstrapStore.EventPage> engagement(@RequestParam(required = false) String after,
+            @RequestParam(required = false) String limit) {
+        return ok(store.engagement(after, limit(limit)));
     }
 
     private static <T> ResponseEntity<T> ok(T body) { return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body); }

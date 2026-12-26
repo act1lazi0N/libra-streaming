@@ -11,6 +11,7 @@ import com.libra.streaming.recommendation.catalog.application.CatalogStore;
 import com.libra.streaming.recommendation.freshness.domain.InputTopic;
 import com.libra.streaming.recommendation.ingestion.application.EventIntake;
 import com.libra.streaming.recommendation.ingestion.application.Transactions;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.ingestion.domain.EventRejection;
 import com.libra.streaming.recommendation.ingestion.infrastructure.JsonCoreEventDecoder;
 import com.libra.streaming.recommendation.internalapi.infrastructure.CoreServiceProperties;
@@ -119,7 +120,7 @@ class BootstrapIntegrationTest {
         clearData();
         flyway.validate();
         assertThat(jdbc.queryForList("SELECT version || ':' || success FROM flyway_schema_history ORDER BY installed_rank",
-                String.class)).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true");
+                String.class)).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true", "9:true");
         assertThat(context.getBeansOfType(BootstrapRunner.class)).isEmpty();
         assertThat(context.getEnvironment().getProperty("libra.analytics.consumers.enabled", Boolean.class)).isFalse();
         core = new FakeCore();
@@ -212,6 +213,62 @@ class BootstrapIntegrationTest {
         assertThat(core.calls.size()).isGreaterThan(calls); // This replay really passed through HTTP again.
         assertThat(dump()).isEqualTo(rebuilt);
         assertCanonicalPlayback(session, events);
+    }
+
+    @Test
+    void engagementReplayEndsWithTheLatestChangePerTitleEvenInReverseAndLeavesNothingForATombstonedProfile() {
+        var active = new Fixtures();
+        var erased = new Fixtures();
+        UUID movieA = UUID.randomUUID(), movieB = UUID.randomUUID(), movieC = UUID.randomUUID();
+        var watchAdd = active.engagement(EngagementChange.Type.WATCHLIST_ADDED, 1, movieA);
+        var watchRemove = active.engagement(EngagementChange.Type.WATCHLIST_REMOVED, 2, movieA);
+        var hideB = active.engagement(EngagementChange.Type.TITLE_HIDDEN, 3, movieB);
+        var hideC = active.engagement(EngagementChange.Type.TITLE_HIDDEN, 4, movieC);
+        var unhideC = active.engagement(EngagementChange.Type.TITLE_UNHIDDEN, 5, movieC);
+        // The profile is already tombstoned in the profiles snapshot, which runs before the engagement replay.
+        var erasedHide = erased.engagement(EngagementChange.Type.TITLE_HIDDEN, 1, movieB);
+        var profile = active.profile(1, "ProfileCreated");
+        var tombstone = erased.profile(2, "ProfileDeleted");
+        core.plan = new Plan(List.of(profileItem(profile, false), profileItem(tombstone, true)), List.of(), List.of(),
+                // Each add/remove pair arrives remove-first.
+                List.of(unhideC, hideC, hideB, watchRemove, erasedHide, watchAdd));
+
+        var first = run(1);
+        assertCounts(first, BootstrapSource.ENGAGEMENT, 6, 0);
+        UUID activeProfile = profile.aggregateId();
+        assertThat(jdbc.queryForList("SELECT list || ':' || content_id || ':' || present || ':' || version "
+                + "FROM profile_title_marks WHERE profile_id = ?", String.class, activeProfile))
+                .containsExactlyInAnyOrder("WATCHLIST:" + movieA + ":false:2", "HIDDEN:" + movieB + ":true:3",
+                        "HIDDEN:" + movieC + ":false:5");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM profile_title_marks WHERE profile_id = ?", Integer.class,
+                tombstone.aggregateId())).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE topic = 'core.engagement.v1'",
+                Integer.class)).isEqualTo(6);
+        assertThat(profiles.find(tombstone.aggregateId()).orElseThrow().deleted()).isTrue();
+        assertThat(core.calls.stream().filter(call -> call.path().endsWith("/events/engagement")).count()).isEqualTo(4);
+        assertThat(progress.find(1, BootstrapSource.ENGAGEMENT).orElseThrow().completed()).isTrue();
+
+        // A second generation replays the same pages: receipts make every event a no-op and nothing else changes.
+        var rebuilt = dump();
+        assertThat(run(2).sources()).isEqualTo(first.sources());
+        assertThat(dump()).isEqualTo(rebuilt);
+    }
+
+    @Test
+    void engagementReplayMeetingLiveDeliveryKeepsTheHighestVersion() {
+        var fixtures = new Fixtures();
+        UUID movie = UUID.randomUUID();
+        var hide = fixtures.engagement(EngagementChange.Type.TITLE_HIDDEN, 1, movie);
+        var unhide = fixtures.engagement(EngagementChange.Type.TITLE_UNHIDDEN, 2, movie);
+        accept(fixtures.profile(1, "ProfileCreated"));
+        // Live delivery already applied the newer change; the replay then brings the older one first.
+        accept(unhide);
+        core.plan = new Plan(List.of(), List.of(), List.of(), List.of(hide, unhide));
+        assertCounts(run(1), BootstrapSource.ENGAGEMENT, 2, 0);
+        assertThat(jdbc.queryForList("SELECT present || ':' || version FROM profile_title_marks WHERE content_id = ?",
+                String.class, movie)).containsExactly("false:2");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE event_id = ?", Integer.class,
+                hide.eventId())).isEqualTo(1);
     }
 
     @Test
@@ -360,10 +417,13 @@ class BootstrapIntegrationTest {
                 if (after == null && catalogGate != null) { await(catalogGate); }
                 return page;
             }
-            @Override public SnapshotPages.PlaybackPage playback(String after, int limit) {
+            @Override public SnapshotPages.EventPage playback(String after, int limit) {
                 var page = http.playback(after, limit);
                 if (after == null && replayGate != null) { await(replayGate); }
                 return page;
+            }
+            @Override public SnapshotPages.EventPage engagement(String after, int limit) {
+                return http.engagement(after, limit);
             }
         };
         return new Bootstrap(snapshots, progress, transactions, profileProjection, catalogProjection, intake, CLOCK);
@@ -451,7 +511,7 @@ class BootstrapIntegrationTest {
     }
 
     void clearData() {
-        jdbc.execute("TRUNCATE profile_watch_days, statistics_account_days, bootstrap_progress, processed_events, catalog_nodes, profiles, playback_facts, playback_sessions, dead_letters");
+        jdbc.execute("TRUNCATE profile_title_marks, profile_watch_days, statistics_account_days, bootstrap_progress, processed_events, catalog_nodes, profiles, playback_facts, playback_sessions, dead_letters");
     }
 
     Map<String, List<String>> projectionDump() { return withoutReceipts(dump()); }
@@ -470,6 +530,7 @@ class BootstrapIntegrationTest {
         dumps.put("profiles", jdbc.queryForList("SELECT to_jsonb(stored)::text FROM profiles AS stored ORDER BY profile_id", String.class));
         dumps.put("playback_facts", jdbc.queryForList("SELECT to_jsonb(stored)::text FROM playback_facts AS stored ORDER BY session_id, sequence", String.class));
         dumps.put("playback_sessions", jdbc.queryForList("SELECT to_jsonb(stored)::text FROM playback_sessions AS stored ORDER BY session_id", String.class));
+        dumps.put("profile_title_marks", jdbc.queryForList("SELECT to_jsonb(stored)::text FROM profile_title_marks AS stored ORDER BY profile_id, list, content_id", String.class));
         dumps.put("processed_events", jdbc.queryForList("SELECT (to_jsonb(stored) - 'processed_at')::text FROM processed_events AS stored ORDER BY event_id", String.class));
         dumps.put("profile_watch_days", jdbc.queryForList("SELECT to_jsonb(stored)::text FROM profile_watch_days AS stored ORDER BY profile_id, content_id, day", String.class));
         return dumps;
@@ -514,6 +575,11 @@ class BootstrapIntegrationTest {
             return event;
         }
 
+        Event engagement(EngagementChange.Type type, long version, UUID contentId) {
+            return invoke(InputTopic.ENGAGEMENT, "engagement", new Class<?>[] {EngagementChange.Type.class, long.class, UUID.class},
+                    type, version, contentId);
+        }
+
         Event profile(long version, String type) {
             return invoke(InputTopic.PROFILES, "profile", new Class<?>[] {long.class, String.class}, version, type);
         }
@@ -547,11 +613,16 @@ class BootstrapIntegrationTest {
         }
     }
 
-    record Plan(List<ObjectNode> profiles, List<ObjectNode> catalog, List<Event> playback) {
+    record Plan(List<ObjectNode> profiles, List<ObjectNode> catalog, List<Event> playback, List<Event> engagement) {
         Plan {
             profiles = profiles.stream().sorted(Comparator.comparing(item -> item.path("profileId").stringValue())).toList();
             catalog = catalog.stream().sorted(Comparator.comparing(item -> item.path("contentId").stringValue())).toList();
             playback = List.copyOf(playback);
+            engagement = List.copyOf(engagement);
+        }
+
+        Plan(List<ObjectNode> profiles, List<ObjectNode> catalog, List<Event> playback) {
+            this(profiles, catalog, playback, List.of());
         }
     }
 
@@ -604,6 +675,7 @@ class BootstrapIntegrationTest {
                         case "/internal/v1/analytics/snapshots/profiles" -> snapshot(plan.profiles(), "profileId", after, limit);
                         case "/internal/v1/analytics/snapshots/catalog" -> snapshot(plan.catalog(), "contentId", after, limit);
                         case "/internal/v1/analytics/events/playback" -> replay(plan.playback(), after, limit);
+                        case "/internal/v1/analytics/events/engagement" -> replay(plan.engagement(), after, limit);
                         default -> throw new AssertionError("Unexpected Core path");
                     };
                     calls.add(new Call(path, after, 200));

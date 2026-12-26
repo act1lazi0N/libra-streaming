@@ -106,5 +106,5 @@ class OrderIndependenceIntegrationTest {
                 && IngestionFixtures.JSON.readTree(event.json()).path("aggregateVersion").longValue() == version).findFirst().orElseThrow();
     }
     private void apply(CanonicalEvents.Delivery event) { intake.accept(event.topic(), event.key(), event.json()); }
-    private void clear() { jdbc.execute("TRUNCATE profile_watch_days, statistics_account_days, catalog_nodes, profiles, playback_facts, playback_sessions, processed_events"); }
+    private void clear() { jdbc.execute("TRUNCATE profile_watch_days, statistics_account_days, catalog_nodes, profiles, playback_facts, playback_sessions, processed_events, profile_title_marks"); }
 }

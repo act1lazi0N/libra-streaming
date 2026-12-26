@@ -1,7 +1,9 @@
 package com.libra.streaming.recommendation.ingestion.infrastructure;
 
 import com.libra.streaming.recommendation.catalog.application.CatalogStore;
+import com.libra.streaming.recommendation.freshness.domain.InputTopic;
 import com.libra.streaming.recommendation.ingestion.application.EventIntake;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.ingestion.domain.EventRejection;
 import com.libra.streaming.recommendation.playback.application.PlaybackStore;
 import com.libra.streaming.recommendation.profiles.application.ProfileStore;
@@ -42,6 +44,10 @@ class IngestionIntegrationTest {
     IngestionFixtures f;
     @BeforeEach void fixtures() { f = new IngestionFixtures(); }
     EventIntake.Outcome accept(Event event) { return intake.accept(event.topic(), event.key(), event.json()); }
+    void conflict(Event event, int receipts) {
+        assertThat(assertThrows(EventRejection.class, () -> accept(event)).reason()).isEqualTo(EventRejection.Reason.EVENT_CONFLICT);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE event_id = ?", Integer.class, event.id())).isEqualTo(receipts);
+    }
     void conflict(Event event) {
         assertThat(assertThrows(EventRejection.class, () -> accept(event)).reason()).isEqualTo(EventRejection.Reason.EVENT_CONFLICT);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE event_id = ?", Integer.class, event.id())).isZero();
@@ -155,6 +161,57 @@ class IngestionIntegrationTest {
         assertThat(assertThrows(EventRejection.class, () -> accept(changed)).reason()).isEqualTo(EventRejection.Reason.EVENT_CONFLICT);
         assertThat(catalog.find(f.content)).contains(stored);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE aggregate_id = ?", Integer.class, f.content)).isEqualTo(1);
+    }
+    @Test void engagementIsRecordedWithItsReceiptOnTheEngagementTopic() {
+        UUID title = UUID.randomUUID();
+        var event = f.engagement(EngagementChange.Type.TITLE_HIDDEN, 1, title);
+        assertThat(intake.accept(InputTopic.ENGAGEMENT, event.key(), event.json())).isEqualTo(APPLIED);
+        assertThat(jdbc.queryForMap("SELECT topic, event_type, aggregate_id, aggregate_version FROM processed_events "
+                + "WHERE event_id = ?", event.id())).containsEntry("topic", "core.engagement.v1")
+                .containsEntry("event_type", "TitleHidden").containsEntry("aggregate_id", f.profile)
+                .containsEntry("aggregate_version", 1L);
+        assertThat(jdbc.queryForList("SELECT list || ':' || content_id || ':' || present FROM profile_title_marks "
+                + "WHERE profile_id = ?", String.class, f.profile)).containsExactly("HIDDEN:" + title + ":true");
+    }
+    @Test void aDuplicateEngagementEventIsADuplicateWithoutASecondChange() {
+        UUID title = UUID.randomUUID();
+        var hide = f.engagement(EngagementChange.Type.TITLE_HIDDEN, 1, title);
+        assertThat(accept(hide)).isEqualTo(APPLIED);
+        // A newer change lands; redelivering the old event id must not undo it and is answered as a duplicate.
+        assertThat(accept(f.engagement(EngagementChange.Type.TITLE_UNHIDDEN, 2, title))).isEqualTo(APPLIED);
+        assertThat(accept(hide)).isEqualTo(DUPLICATE);
+        assertThat(jdbc.queryForList("SELECT present || ':' || version FROM profile_title_marks WHERE profile_id = ?",
+                String.class, f.profile)).containsExactly("false:2");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE event_id = ?", Integer.class, hide.id()))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_events WHERE aggregate_id = ?", Integer.class,
+                f.profile)).isEqualTo(2);
+    }
+    @Test void anEngagementEventIdReusedForAnotherEventIsAConflictAndWritesNothing() {
+        UUID title = UUID.randomUUID();
+        var event = f.engagement(EngagementChange.Type.WATCHLIST_ADDED, 1, title);
+        assertThat(accept(event)).isEqualTo(APPLIED);
+        var reused = f.engagement(EngagementChange.Type.TITLE_HIDDEN, 2, title);
+        reused.root().put("eventId", event.id().toString());
+        conflict(reused, 1);
+        assertThat(jdbc.queryForList("SELECT list || ':' || version FROM profile_title_marks WHERE profile_id = ?",
+                String.class, f.profile)).containsExactly("WATCHLIST:1");
+    }
+    @Test void aConflictingEngagementVersionRollsBackItsReceipt() {
+        UUID title = UUID.randomUUID();
+        assertThat(accept(f.engagement(EngagementChange.Type.WATCHLIST_ADDED, 3, title))).isEqualTo(APPLIED);
+        var clash = f.engagement(EngagementChange.Type.WATCHLIST_REMOVED, 3, title);
+        conflict(clash);
+        assertThat(jdbc.queryForList("SELECT present FROM profile_title_marks WHERE profile_id = ?", Boolean.class,
+                f.profile)).containsExactly(true);
+    }
+    @Test void anEngagementEventForADeletedProfileIsRecordedAsReceivedButChangesNothing() {
+        accept(f.profile(1, "ProfileCreated")); accept(f.profile(2, "ProfileDeleted"));
+        var event = f.engagement(EngagementChange.Type.TITLE_HIDDEN, 3, UUID.randomUUID());
+        assertThat(accept(event)).isEqualTo(APPLIED);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM profile_title_marks WHERE profile_id = ?", Integer.class,
+                f.profile)).isZero();
+        assertThat(accept(event)).isEqualTo(DUPLICATE);
     }
     @Test void reversePlaybackReplaysPreserveCanonicalTimeAndCompleteness() {
         var events = List.of(f.playback(1, 0, 0), f.playback(2, 10000, 10000), f.playback(3, 25000, 35000), f.playback(4, 0, 35000));

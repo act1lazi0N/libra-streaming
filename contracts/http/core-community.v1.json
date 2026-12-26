@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LIBRA Core watchlist and community",
-    "version": "1.0.0",
-    "description": "Milestone 6. Cookie/CSRF semantics follow core-identity.v1.json. All responses use no-store. Unknown body fields are rejected. Plain text must be rendered as text. Core accepted playback duration alone qualifies reviews; history clearing retains evidence, profile deletion removes its session evidence. Hidden/deleted reviews never contribute to public aggregates. Review/report attempts are capped at 30/20 per account per ten minutes. See docs/core-community.md for lifecycle, ordering, moderation and retry rules."
+    "version": "1.1.0",
+    "description": "Milestone 6. Cookie/CSRF semantics follow core-identity.v1.json. All responses use no-store. Unknown body fields are rejected. Plain text must be rendered as text. Core accepted playback duration alone qualifies reviews; history clearing retains evidence, profile deletion removes its session evidence. Hidden/deleted reviews never contribute to public aggregates. Review/report attempts are capped at 30/20 per account per ten minutes. See docs/core-community.md for lifecycle, ordering, moderation and retry rules. 1.1.0 (RA06.2) adds the per-profile 'not interested' list (hidden-titles): a hidden movie or series is left out of every recommendation Core serves for that profile, Analytics' answer and Core's fallback alike, from the commit of the hide on; DELETE is the undo. Watchlist and hidden titles are independent. Every real change of either list is a core.engagement.v1 event (contracts/events/core-engagement.v1.schema.json); a repeated PUT or DELETE changes nothing and emits nothing. Real changes of either list are budgeted per account: over 60 in 10 minutes the request answers 429 RATE_LIMITED with Retry-After and changes nothing. See docs/analytics-not-interested-ra06-2.md."
   },
   "servers": [
     {
@@ -67,7 +67,7 @@
       ],
       "put": {
         "operationId": "addWatchlist",
-        "summary": "Idempotently save a published movie/series; verification not required",
+        "summary": "Idempotently save a published movie/series; verification not required; a real change emits WatchlistItemAdded",
         "responses": {
           "204": {
             "description": "Accepted; no response body"
@@ -84,7 +84,88 @@
       },
       "delete": {
         "operationId": "removeWatchlist",
-        "summary": "Idempotently remove even an unpublished title",
+        "summary": "Idempotently remove even an unpublished title; a real change emits WatchlistItemRemoved",
+        "responses": {
+          "204": {
+            "description": "Accepted; no response body"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Csrf"
+          }
+        ]
+      }
+    },
+    "/v1/profiles/{profileId}/hidden-titles": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/profileId"
+        }
+      ],
+      "get": {
+        "operationId": "listHiddenTitles",
+        "summary": "Owned profile; hidden titles Core shows publicly (published movie/series), newest first",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HiddenTitle"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ]
+      }
+    },
+    "/v1/profiles/{profileId}/hidden-titles/{contentId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/profileId"
+        },
+        {
+          "$ref": "#/components/parameters/contentId"
+        }
+      ],
+      "put": {
+        "operationId": "hideTitle",
+        "summary": "Idempotently mark a published movie/series 'not interested' (404 unpublished/unknown, 400 season/episode); a real change emits TitleHidden",
+        "responses": {
+          "204": {
+            "description": "Accepted; no response body"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Csrf"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "unhideTitle",
+        "summary": "Undo: idempotently remove from the list, even an unpublished title; a real change emits TitleUnhidden",
         "responses": {
           "204": {
             "description": "Accepted; no response body"
@@ -511,6 +592,36 @@
           "kind",
           "title",
           "addedAt"
+        ]
+      },
+      "HiddenTitle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "contentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "MOVIE",
+              "SERIES"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "hiddenAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "contentId",
+          "kind",
+          "title",
+          "hiddenAt"
         ]
       },
       "WriteReview": {

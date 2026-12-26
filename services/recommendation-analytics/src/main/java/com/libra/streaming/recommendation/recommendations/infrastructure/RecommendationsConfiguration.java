@@ -1,5 +1,6 @@
 package com.libra.streaming.recommendation.recommendations.infrastructure;
 
+import com.libra.streaming.recommendation.engagement.application.EngagementStore;
 import com.libra.streaming.recommendation.freshness.application.ProjectionFreshness;
 import com.libra.streaming.recommendation.preferences.application.ProfilePreferences;
 import com.libra.streaming.recommendation.recommendations.application.CandidateStore;
@@ -12,7 +13,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 @Configuration(proxyBeanMethods = false)
 public class RecommendationsConfiguration {
     @Bean
-    CandidateStore candidateStore(JdbcTemplate jdbc) { return new JdbcCandidateStore(jdbc); }
+    CandidateStore candidateStore(JdbcTemplate jdbc, EngagementStore engagement) {
+        return new JdbcCandidateStore(jdbc, engagement);
+    }
 
     @Bean
     ProfileRecommendations profileRecommendations(CandidateStore candidates, ProfilePreferences preferences,

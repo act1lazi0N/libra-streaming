@@ -1,0 +1,14 @@
+{
+  "eventId": "{{eventId}}",
+  "eventType": "WatchlistItemRemoved",
+  "schemaVersion": 1,
+  "aggregateId": "{{profileId}}",
+  "aggregateVersion": 2,
+  "occurredAt": "{{occurredAt}}",
+  "correlationId": "{{correlationId}}",
+  "payload": {
+    "accountId": "{{accountId}}",
+    "profileId": "{{profileId}}",
+    "contentId": "{{movieId}}"
+  }
+}

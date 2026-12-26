@@ -17,27 +17,37 @@ public class WatchlistService {
     private final JdbcTemplate jdbc;
     private final IdentityAccess access;
     private final CommunityCatalog catalog;
+    private final EngagementEvents events;
     private final Clock clock;
-    public WatchlistService(JdbcTemplate jdbc, IdentityAccess access, CommunityCatalog catalog, Clock clock) {
-        this.jdbc = jdbc; this.access = access; this.catalog = catalog; this.clock = clock;
+    public WatchlistService(JdbcTemplate jdbc, IdentityAccess access, CommunityCatalog catalog, EngagementEvents events,
+            Clock clock) {
+        this.jdbc = jdbc; this.access = access; this.catalog = catalog; this.events = events; this.clock = clock;
     }
 
+    /** Idempotent: only an entry that was absent produces a {@code WatchlistItemAdded} event (RA06.1). */
     @Transactional
-    public void add(IdentityPrincipal actor, UUID profileId, UUID contentId) {
+    public void add(IdentityPrincipal actor, UUID profileId, UUID contentId, UUID correlationId) {
         access.lockCurrent(actor, false);
         owned(actor, profileId);
         catalog.lockPublishedTarget(contentId);
-        jdbc.update("""
+        int inserted = jdbc.update("""
                 INSERT INTO watchlist_entries(profile_id, content_id, added_at) VALUES (?, ?, ?)
                 ON CONFLICT (profile_id, content_id) DO NOTHING
                 """, profileId, contentId, Timestamp.from(clock.instant()));
+        if (inserted == 1) {
+            events.record(EngagementEvents.Change.WATCHLIST_ADDED, actor.accountId(), profileId, contentId, correlationId);
+        }
     }
 
+    /** Idempotent: only an entry that was present produces a {@code WatchlistItemRemoved} event (RA06.1). */
     @Transactional
-    public void remove(IdentityPrincipal actor, UUID profileId, UUID contentId) {
+    public void remove(IdentityPrincipal actor, UUID profileId, UUID contentId, UUID correlationId) {
         access.lockCurrent(actor, false);
         owned(actor, profileId);
-        jdbc.update("DELETE FROM watchlist_entries WHERE profile_id = ? AND content_id = ?", profileId, contentId);
+        int deleted = jdbc.update("DELETE FROM watchlist_entries WHERE profile_id = ? AND content_id = ?", profileId, contentId);
+        if (deleted == 1) {
+            events.record(EngagementEvents.Change.WATCHLIST_REMOVED, actor.accountId(), profileId, contentId, correlationId);
+        }
     }
 
     @Transactional

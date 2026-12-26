@@ -2,6 +2,7 @@ package com.libra.streaming.recommendation.internalapi.infrastructure;
 
 import com.libra.streaming.recommendation.freshness.domain.InputTopic;
 import com.libra.streaming.recommendation.ingestion.application.EventIntake;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.ingestion.infrastructure.RecommendationFixtures;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,11 +61,11 @@ class RecommendationListApiIntegrationTest extends InternalApiFixture {
 
     private void clearFacts() {
         jdbc.execute("TRUNCATE profile_watch_days, statistics_account_days, playback_facts, playback_sessions, "
-                + "processed_events, catalog_nodes, profiles");
+                + "processed_events, catalog_nodes, profiles, profile_title_marks");
     }
 
     @Test
-    void everyListNeedsAllThreeCheckpoints() throws Exception {
+    void everyListNeedsEveryInputCheckpointIncludingEngagement() throws Exception {
         for (InputTopic missing : InputTopic.values()) {
             jdbc.update("UPDATE input_checkpoints SET confirmed_at = NULL");
             for (InputTopic topic : InputTopic.values()) {
@@ -178,6 +179,68 @@ class RecommendationListApiIntegrationTest extends InternalApiFixture {
     }
 
     @Test
+    void aTitleMarkedNotInterestedLeavesEveryListForThatProfileOnlyAndComesBackWhenUnhidden() throws Exception {
+        UUID seed = movie(at.minusSeconds(100), "drama");
+        UUID hidden = movie(at, "drama");
+        UUID kept = movie(at.plusSeconds(10), "drama");
+        UUID otherProfile = UUID.randomUUID();
+        events.profile(account, profile, false);
+        events.profile(account, otherProfile, false);
+        watch(hidden, at);
+        watch(kept, at);
+        ready();
+        for (String list : LISTS) { assertThat(idsOf(list, seed, profile)).as(list).contains(hidden.toString(), kept.toString()); }
+        var before = new HashMap<String, List<String>>();
+        for (String list : LISTS) { before.put(list, idsOf(list, seed, profile)); }
+
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 1, hidden);
+        for (String list : LISTS) {
+            assertThat(idsOf(list, seed, profile)).as(list).doesNotContain(hidden.toString()).contains(kept.toString());
+            // Nobody else is affected, not even the same account's other profile.
+            assertThat(idsOf(list, seed, otherProfile)).as(list + " other profile").contains(hidden.toString(), kept.toString());
+        }
+        // The hidden title leaves every position without reordering the others.
+        for (String list : LISTS) {
+            var expected = new ArrayList<>(before.get(list));
+            expected.remove(hidden.toString());
+            assertThat(idsOf(list, seed, profile)).as(list + " order").containsExactlyElementsOf(expected);
+        }
+        // A watchlist mark of the same or another title changes nothing.
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_ADDED, 2, kept);
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_ADDED, 3, hidden);
+        for (String list : LISTS) {
+            assertThat(idsOf(list, seed, profile)).as(list + " after watchlist").doesNotContain(hidden.toString())
+                    .contains(kept.toString());
+        }
+        events.mark(account, profile, EngagementChange.Type.TITLE_UNHIDDEN, 4, hidden);
+        for (String list : LISTS) {
+            assertThat(idsOf(list, seed, profile)).as(list + " after unhide").containsExactlyElementsOf(before.get(list));
+        }
+        // Watchlist removal of an unrelated title is not a hide either.
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_REMOVED, 5, hidden);
+        for (String list : LISTS) {
+            assertThat(idsOf(list, seed, profile)).as(list + " after watchlist removal").contains(hidden.toString());
+        }
+    }
+
+    @Test
+    void aHideOfAnotherAccountOrAReorderedOldUnhideDoesNotHideOrUnhide() throws Exception {
+        UUID hidden = movie(at, "drama");
+        UUID otherAccount = UUID.randomUUID();
+        events.profile(account, profile, false);
+        ready();
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 2, hidden);
+        // An older unhide delivered late must not bring it back.
+        events.mark(account, profile, EngagementChange.Type.TITLE_UNHIDDEN, 1, hidden);
+        assertThat(idsOf("NEW", null, profile)).doesNotContain(hidden.toString());
+        // The same profile asked for as another account sees the cold-start ranking, not this profile's marks.
+        var response = query("{\"accountId\":\"" + otherAccount + "\",\"profileId\":\"" + profile
+                + "\",\"list\":\"NEW\",\"seedContentId\":null,\"limit\":100}");
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(JSON.readTree(response.getContentAsString()).path("items").toString()).contains(hidden.toString());
+    }
+
+    @Test
     void wrongScopeIsDeniedBeforeBodyRead() throws Exception {
         var guarded = new AtomicReference<MockHttpServletRequest>();
         var response = mvc.perform(post(LIST)
@@ -258,13 +321,23 @@ class RecommendationListApiIntegrationTest extends InternalApiFixture {
         events.watch(UUID.randomUUID(), UUID.randomUUID(), title, 30000, 30000, when);
     }
 
-    private void ready() { confirm(InputTopic.PLAYBACK, InputTopic.CATALOG, InputTopic.PROFILES); }
+    private void ready() { confirm(InputTopic.PLAYBACK, InputTopic.CATALOG, InputTopic.PROFILES, InputTopic.ENGAGEMENT); }
 
     private void confirm(InputTopic... topics) {
         checkpointWrites = true;
         checkpoint = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).plusNanos(123456000);
         for (var topic : topics) { assertThat(freshness.confirm(topic, checkpoint)).isTrue(); }
         clearInvocations(freshness);
+    }
+
+    private static final List<String> LISTS = List.of("PERSONAL", "SIMILAR", "POPULAR", "NEW");
+
+    /** The ranked content IDs of {@code list} for {@code forProfile} of the test account. */
+    private List<String> idsOf(String list, UUID seed, UUID forProfile) throws Exception {
+        var response = query("{\"accountId\":\"" + account + "\",\"profileId\":\"" + forProfile + "\",\"list\":\"" + list
+                + "\",\"seedContentId\":" + (list.equals("SIMILAR") ? "\"" + seed + "\"" : "null") + ",\"limit\":100}");
+        assertThat(response.getStatus()).isEqualTo(200);
+        return ids(JSON.readTree(response.getContentAsString()));
     }
 
     private static List<String> ids(JsonNode result) { return values(result, "contentId"); }

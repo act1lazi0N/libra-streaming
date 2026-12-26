@@ -16,6 +16,8 @@ REQUIRED_CORE_SUITES = (
     "com.libra.streaming.core.integration.analytics.AnalyticsReadIntegrationTest",
     "com.libra.streaming.core.integration.analytics.AnalyticsReportIntegrationTest",
     "com.libra.streaming.core.integration.analytics.AnalyticsRecommendationListIntegrationTest",
+    "com.libra.streaming.core.community.EngagementEventsIntegrationTest",
+    "com.libra.streaming.core.community.EngagementBackfillMigrationIntegrationTest",
 )
 REQUIRED_MEDIA_SUITES = (
     "com.libra.streaming.media.processing.infrastructure.FfprobeFixtureIntegrationTest",
@@ -49,6 +51,7 @@ REQUIRED_ANALYTICS_SUITES = (
     "com.libra.streaming.recommendation.statistics.infrastructure.StatisticsSnapshotReadsIntegrationTest",
     "com.libra.streaming.recommendation.internalapi.infrastructure.RecommendationListApiIntegrationTest",
     "com.libra.streaming.recommendation.internalapi.infrastructure.RecommendationListLoadIntegrationTest",
+    "com.libra.streaming.recommendation.engagement.infrastructure.EngagementStoreIntegrationTest",
 )
 REQUIRED_SUITES = {"core": REQUIRED_CORE_SUITES, "media": REQUIRED_MEDIA_SUITES, "recommendation-analytics": REQUIRED_ANALYTICS_SUITES}
 # Every backend module must bring integration evidence; a module that is absent or has none fails the gate.

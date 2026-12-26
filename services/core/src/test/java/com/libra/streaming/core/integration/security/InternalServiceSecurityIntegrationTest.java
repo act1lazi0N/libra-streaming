@@ -102,7 +102,8 @@ class InternalServiceSecurityIntegrationTest {
     static final KeyPair ANALYTICS = pair();
     static final KeyPair OUTBOUND = pair();
     static final List<String> BOOTSTRAP = List.of("/internal/v1/analytics/snapshots/catalog",
-            "/internal/v1/analytics/snapshots/profiles", "/internal/v1/analytics/events/playback");
+            "/internal/v1/analytics/snapshots/profiles", "/internal/v1/analytics/events/playback",
+            "/internal/v1/analytics/events/engagement");
 
     // Real HTTP security chain and PostgreSQL; no mocked authorization or bootstrap store.
     @Test void analyticsIdentityReachesBootstrapButCannotBecomeMedia() throws Exception {

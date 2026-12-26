@@ -13,13 +13,14 @@ record ProjectionDump(List<String> lines) {
             try (var statement = connection.createStatement()) {
                 statement.execute("SET TIME ZONE 'UTC'");
                 statement.execute("SET datestyle = 'ISO, YMD'");
-                for (String table : List.of("catalog_nodes", "profiles", "playback_facts", "playback_sessions", "profile_watch_days", "statistics_account_days", "processed_events")) {
+                for (String table : List.of("catalog_nodes", "profiles", "playback_facts", "playback_sessions", "profile_watch_days", "statistics_account_days", "profile_title_marks", "processed_events")) {
                     String key = switch (table) {
                         case "catalog_nodes" -> "content_id";
                         case "profile_watch_days" -> "profile_id, content_id, day";
                         case "profiles" -> "profile_id";
                         case "playback_facts" -> "session_id, sequence";
                         case "playback_sessions" -> "session_id";
+                        case "profile_title_marks" -> "profile_id, list, content_id";
                         case "statistics_account_days" -> "day, account_id";
                         default -> "event_id";
                     };
@@ -45,6 +46,9 @@ record ProjectionDump(List<String> lines) {
     }
 
     static void assertTotals(JdbcTemplate jdbc, CanonicalEvents canonical) {
+        assertThat(jdbc.queryForList("SELECT profile_id || ':' || list || ':' || content_id || ':' || present || ':' || version "
+                + "FROM profile_title_marks", String.class)).as("latest engagement mark per profile, list and title")
+                .containsExactlyInAnyOrderElementsOf(canonical.marks);
         canonical.accepted.forEach((session, sum) -> {
             var row = jdbc.queryForMap("SELECT accepted_watched_ms, qualified_sequence FROM playback_sessions WHERE session_id = ?", session);
             assertThat(((Number) row.get("accepted_watched_ms")).longValue()).as("canonical session increment sum").isEqualTo(sum);

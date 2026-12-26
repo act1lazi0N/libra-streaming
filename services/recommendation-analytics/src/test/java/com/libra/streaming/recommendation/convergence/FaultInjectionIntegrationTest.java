@@ -55,7 +55,8 @@ class FaultInjectionIntegrationTest {
     @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18.6-alpine")
             .withDatabaseName("analytics_fault").withUsername("analytics_fault").withPassword(UUID.randomUUID().toString());
     @Container static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.3.1");
-    static final List<String> LISTENERS = List.of("analytics-catalog", "analytics-profiles", "analytics-playback");
+    static final List<String> LISTENERS = List.of("analytics-catalog", "analytics-profiles", "analytics-playback",
+            "analytics-engagement");
 
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry) throws Exception {
         try (var admin = admin()) {
@@ -225,6 +226,7 @@ class FaultInjectionIntegrationTest {
                 case CATALOG -> "analytics-catalog-v1";
                 case PROFILES -> "analytics-profiles-v1";
                 case PLAYBACK -> "analytics-playback-v1";
+                case ENGAGEMENT -> "analytics-engagement-v1";
             };
             var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
             for (var entry : ends.entrySet()) {

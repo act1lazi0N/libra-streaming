@@ -15,7 +15,8 @@ class BootstrapBackfillTest {
     private static final List<Query> EXPECTED_QUERIES = List.of(
             new Query(GENERATION, BootstrapSource.CATALOG),
             new Query(GENERATION, BootstrapSource.PROFILES),
-            new Query(GENERATION, BootstrapSource.PLAYBACK));
+            new Query(GENERATION, BootstrapSource.PLAYBACK),
+            new Query(GENERATION, BootstrapSource.ENGAGEMENT));
 
     @Test
     void disabledBackfillCompletesAllTopicsWithoutTouchingStore() {
@@ -58,6 +59,7 @@ class BootstrapBackfillTest {
         assertThat(backfill.complete(InputTopic.CATALOG)).as("catalog").isEqualTo(expected);
         assertThat(backfill.complete(InputTopic.PROFILES)).as("profiles").isEqualTo(expected);
         assertThat(backfill.complete(InputTopic.PLAYBACK)).as("playback").isEqualTo(expected);
+        assertThat(backfill.complete(InputTopic.ENGAGEMENT)).as("engagement").isEqualTo(expected);
     }
 
     private static RecordingProgress progressWithCompletion(boolean completed) {
@@ -65,7 +67,8 @@ class BootstrapBackfillTest {
         return new RecordingProgress(Map.of(
                 new Query(GENERATION, BootstrapSource.CATALOG), position,
                 new Query(GENERATION, BootstrapSource.PROFILES), position,
-                new Query(GENERATION, BootstrapSource.PLAYBACK), position));
+                new Query(GENERATION, BootstrapSource.PLAYBACK), position,
+                new Query(GENERATION, BootstrapSource.ENGAGEMENT), position));
     }
 
     private record Query(long generation, BootstrapSource source) {}

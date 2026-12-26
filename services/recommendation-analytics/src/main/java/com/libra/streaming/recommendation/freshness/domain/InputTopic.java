@@ -4,7 +4,9 @@ package com.libra.streaming.recommendation.freshness.domain;
 public enum InputTopic {
     CATALOG("core.catalog.v1", Groups.CATALOG),
     PROFILES("core.profiles.v1", Groups.PROFILES),
-    PLAYBACK("core.playback.v1", Groups.PLAYBACK);
+    PLAYBACK("core.playback.v1", Groups.PLAYBACK),
+    /** RA06.1: watchlist and "not interested" changes per profile. */
+    ENGAGEMENT("core.engagement.v1", Groups.ENGAGEMENT);
 
     /**
      * The consumer group that applies each topic. Constants, so the listeners can name them in annotations and the
@@ -14,6 +16,7 @@ public enum InputTopic {
         public static final String CATALOG = "analytics-catalog-v1";
         public static final String PROFILES = "analytics-profiles-v1";
         public static final String PLAYBACK = "analytics-playback-v1";
+        public static final String ENGAGEMENT = "analytics-engagement-v1";
 
         private Groups() {}
     }

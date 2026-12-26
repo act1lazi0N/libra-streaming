@@ -20,11 +20,11 @@ public final class SnapshotPages {
     }
 
     /**
-     * @param events each replayed event as the JSON text of one {@code core.playback.v1} record; it goes through the
-     *        same decoder, receipts and projection as a live record
+     * @param events each replayed event as the JSON text of one record of the replayed topic ({@code core.playback.v1}
+     *        or {@code core.engagement.v1}); it goes through the same decoder, receipts and projection as a live record
      */
-    public record PlaybackPage(List<ReplayedEvent> events, String next) {
-        public PlaybackPage { events = List.copyOf(events); }
+    public record EventPage(List<ReplayedEvent> events, String next) {
+        public EventPage { events = List.copyOf(events); }
     }
 
     /** @param key the aggregate ID, the Kafka key Core would have published the event with */

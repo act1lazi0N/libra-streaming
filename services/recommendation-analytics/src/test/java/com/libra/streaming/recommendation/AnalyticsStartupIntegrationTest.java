@@ -44,9 +44,9 @@ class AnalyticsStartupIntegrationTest {
         for (int run = 0; run < 2; run++) {
             try (var context = start(database)) { assertThat(context.isRunning()).isTrue(); }
         }
-        assertThat(query(database, "SELECT version || ':' || success FROM flyway_schema_history ORDER BY installed_rank")).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true");
+        assertThat(query(database, "SELECT version || ':' || success FROM flyway_schema_history ORDER BY installed_rank")).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true", "9:true");
         assertThat(query(database, "SELECT to_regclass('public.bootstrap_progress') IS NOT NULL")).containsExactly("t");
-        assertThat(query(database, "SELECT count(*) FROM input_checkpoints")).containsExactly("3");
+        assertThat(query(database, "SELECT count(*) FROM input_checkpoints")).containsExactly("4");
     }
 
     @Test
@@ -105,9 +105,9 @@ class AnalyticsStartupIntegrationTest {
         assertThat(query(database, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' "
                 + "AND table_name = 'half_applied'")).containsExactly("0");
         assertThat(query(database, "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' "
-                + "ORDER BY table_name")).containsExactly("bootstrap_progress", "catalog_nodes", "dead_letters", "flyway_schema_history", "input_checkpoints", "playback_facts", "playback_sessions", "processed_events", "profile_watch_days", "profiles", "statistics_account_days");
-        assertThat(query(database, "SELECT version || ':' || success FROM flyway_schema_history ORDER BY installed_rank")).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true");
-        assertThat(query(database, "SELECT count(*) FROM input_checkpoints")).containsExactly("3");
+                + "ORDER BY table_name")).containsExactly("bootstrap_progress", "catalog_nodes", "dead_letters", "flyway_schema_history", "input_checkpoints", "playback_facts", "playback_sessions", "processed_events", "profile_title_marks", "profile_watch_days", "profiles", "statistics_account_days");
+        assertThat(query(database, "SELECT version || ':' || success FROM flyway_schema_history ORDER BY installed_rank")).containsExactly("1:true", "2:true", "3:true", "4:true", "5:true", "6:true", "7:true", "8:true", "9:true");
+        assertThat(query(database, "SELECT count(*) FROM input_checkpoints")).containsExactly("4");
         try (var context = start(database)) { assertThat(context.isRunning()).isTrue(); }
     }
 

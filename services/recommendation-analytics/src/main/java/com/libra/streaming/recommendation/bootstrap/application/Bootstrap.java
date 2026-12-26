@@ -65,6 +65,11 @@ public class Bootstrap {
         return new Report(generation, sources);
     }
 
+    /** Whether {@code source} of {@code generation} has completed; one read, for the per-source gauge. */
+    public boolean completed(long generation, BootstrapSource source) {
+        return progress.find(generation, source).map(BootstrapProgress.Position::completed).orElse(false);
+    }
+
     public boolean completed(long generation) {
         for (BootstrapSource source : BootstrapSource.values()) {
             if (!progress.find(generation, source).map(BootstrapProgress.Position::completed).orElse(false)) {
@@ -80,7 +85,8 @@ public class Bootstrap {
             position = switch (source) {
                 case PROFILES -> profiles(generation, position, pageSize);
                 case CATALOG -> catalog(generation, position, pageSize);
-                case PLAYBACK -> playback(generation, position, pageSize);
+                case PLAYBACK -> replay(generation, BootstrapSource.PLAYBACK, position, pageSize);
+                case ENGAGEMENT -> replay(generation, BootstrapSource.ENGAGEMENT, position, pageSize);
             };
         }
         return position;
@@ -115,18 +121,22 @@ public class Bootstrap {
         });
     }
 
-    private BootstrapProgress.Position playback(long generation, BootstrapProgress.Position at, int pageSize) {
-        var page = core.playback(at.cursor(), pageSize);
+    /** An outbox replay: playback (RA02.4) or engagement (RA06.1). */
+    private BootstrapProgress.Position replay(long generation, BootstrapSource source, BootstrapProgress.Position at,
+            int pageSize) {
+        var page = source == BootstrapSource.PLAYBACK ? core.playback(at.cursor(), pageSize)
+                : core.engagement(at.cursor(), pageSize);
+        InputTopic topic = source == BootstrapSource.PLAYBACK ? InputTopic.PLAYBACK : InputTopic.ENGAGEMENT;
         requireProgress(at.cursor(), page.next(), page.events().isEmpty());
         long rejected = 0;
         // Each event commits on its own, exactly as a live record would; the receipt makes a repeat a no-op.
         for (SnapshotPages.ReplayedEvent event : page.events()) {
-            try { intake.accept(InputTopic.PLAYBACK, event.key(), event.json()); }
+            try { intake.accept(topic, event.key(), event.json()); }
             catch (EventRejection never) { rejected++; }
         }
         long pageRejected = rejected;
-        return transactions.inTransaction(() -> advance(generation, BootstrapSource.PLAYBACK, at, page.next(),
-                page.events().size(), pageRejected));
+        return transactions.inTransaction(() -> advance(generation, source, at, page.next(), page.events().size(),
+                pageRejected));
     }
 
     private BootstrapProgress.Position advance(long generation, BootstrapSource source, BootstrapProgress.Position at,

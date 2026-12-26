@@ -1,6 +1,7 @@
 package com.libra.streaming.recommendation.recommendations.infrastructure;
 
 import com.libra.streaming.recommendation.ingestion.application.EventIntake;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.ingestion.infrastructure.RecommendationFixtures;
 import com.libra.streaming.recommendation.internalapi.infrastructure.InternalApiFixture;
 import com.libra.streaming.recommendation.recommendations.application.CandidateStore;
@@ -39,7 +40,28 @@ class CandidateRankingIntegrationTest extends InternalApiFixture {
     @AfterEach
     void clear() {
         jdbc.execute("TRUNCATE profile_watch_days, statistics_account_days, playback_facts, playback_sessions, "
-                + "processed_events, catalog_nodes, profiles");
+                + "processed_events, catalog_nodes, profiles, profile_title_marks");
+    }
+
+    @Test
+    void hiddenReturnsOnlyThePresentHiddenTitlesOfThatProfileAndAccount() {
+        UUID account = UUID.randomUUID();
+        UUID profile = UUID.randomUUID();
+        UUID hidden = title("MOVIE", null, "READY", true);
+        UUID unhidden = title("MOVIE", null, "READY", true);
+        UUID watchlisted = title("MOVIE", null, "READY", true);
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 1, hidden);
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 2, unhidden);
+        events.mark(account, profile, EngagementChange.Type.TITLE_UNHIDDEN, 3, unhidden);
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_ADDED, 4, watchlisted);
+        events.mark(account, profile, EngagementChange.Type.WATCHLIST_ADDED, 5, hidden);
+        assertThat(candidates.hidden(account, profile)).containsExactly(hidden);
+        assertThat(candidates.hidden(UUID.randomUUID(), profile)).isEmpty();
+        assertThat(candidates.hidden(account, UUID.randomUUID())).isEmpty();
+        // A hide of a title that is not (or no longer) in the catalog is still the profile's mark.
+        UUID unknown = UUID.randomUUID();
+        events.mark(account, profile, EngagementChange.Type.TITLE_HIDDEN, 6, unknown);
+        assertThat(candidates.hidden(account, profile)).containsExactlyInAnyOrder(hidden, unknown);
     }
 
     @Test

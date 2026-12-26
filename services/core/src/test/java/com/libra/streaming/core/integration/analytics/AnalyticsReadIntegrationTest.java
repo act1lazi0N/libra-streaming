@@ -2,6 +2,7 @@ package com.libra.streaming.core.integration.analytics;
 
 import com.libra.streaming.core.TestIdentityProperties;
 import com.libra.streaming.core.catalog.*;
+import com.libra.streaming.core.community.HiddenTitleService;
 import com.libra.streaming.core.identity.*;
 import com.libra.streaming.core.events.infrastructure.EventEnvelope;
 import com.libra.streaming.core.profiles.infrastructure.ProfileService;
@@ -74,6 +75,7 @@ class AnalyticsReadIntegrationTest {
     @Autowired Validator validator;
     @Autowired IdentitySessionService sessions;
     @Autowired CatalogService catalog;
+    @Autowired HiddenTitleService hidden;
     @Autowired MediaProjectionService media;
     @Autowired ProfileService profiles;
     @Autowired PlatformTransactionManager transactions;
@@ -162,6 +164,68 @@ class AnalyticsReadIntegrationTest {
         assertThat(jwt.getJWTClaimsSet().getAudience()).containsExactly(AnalyticsServiceTokens.AUDIENCE);
         assertThat(jwt.getJWTClaimsSet().getClaims()).doesNotContainKeys("email", "sid", "profileId");
         assertThat(fixtureError.get()).isNull();
+    }
+
+    @Test void hiddenTitlesAreRemovedFromAnalyticsAnswersAndFallbacksAndUnhideBringsThemBack() {
+        var a = movie(); var b = movie(); var c = movie();
+        var other = profiles.create(viewer, "Other", UUID.randomUUID()).id();
+        candidates(List.of(a.id(), b.id(), c.id()));
+        assertThat(recommendations().items()).extracting(PublicView::id).containsExactly(a.id(), b.id(), c.id());
+        hidden.hide(viewer, profile, b.id(), UUID.randomUUID());
+        var result = recommendations();
+        assertThat(result.source()).isEqualTo(Source.ANALYTICS); assertThat(result.reason()).isNull();
+        assertThat(result.items()).extracting(PublicView::id).containsExactly(a.id(), c.id());
+        // Another profile's hidden titles have no effect, and the limit applies after the filter.
+        hidden.hide(viewer, other, a.id(), UUID.randomUUID());
+        assertThat(recommendations().items()).extracting(PublicView::id).containsExactly(a.id(), c.id());
+        assertThat(analytics.recommendations(viewer, profile, 1, UUID.randomUUID()).items()).extracting(PublicView::id)
+                .containsExactly(a.id());
+        hidden.unhide(viewer, profile, b.id(), UUID.randomUUID());
+        assertThat(recommendations().items()).extracting(PublicView::id).containsExactly(a.id(), b.id(), c.id());
+
+        // Everything Analytics named is hidden: honest fallback to Core's newest titles, still without the hidden ones.
+        for (var title : List.of(a, b, c)) { hidden.hide(viewer, profile, title.id(), UUID.randomUUID()); }
+        var newest = movie();
+        for (var title : List.of(a, b, c, newest)) { newerThanAll(title); }
+        result = analytics.recommendations(viewer, profile, 3, UUID.randomUUID());
+        assertThat(result.source()).isEqualTo(Source.FALLBACK); assertThat(result.reason()).isEqualTo(Failure.NO_VISIBLE_CANDIDATES);
+        assertThat(result.updatedAt()).isNull();
+        assertThat(result.items()).extracting(PublicView::id).first().isEqualTo(newest.id());
+        assertThat(result.items()).extracting(PublicView::id).doesNotContain(a.id(), b.id(), c.id());
+        // The other profile only hid a.
+        assertThat(analytics.recommendations(viewer, other, 4, UUID.randomUUID()).items()).extracting(PublicView::id)
+                .startsWith(newest.id(), c.id(), b.id()).doesNotContain(a.id());
+
+        // The plain fallback after an Analytics failure excludes hidden titles too, and unhide restores them.
+        responder = exchange -> respond(exchange, 503, "{}");
+        result = analytics.recommendations(viewer, profile, 1, UUID.randomUUID());
+        assertThat(result.reason()).isEqualTo(Failure.UNAVAILABLE);
+        assertThat(result.items()).extracting(PublicView::id).containsExactly(newest.id());
+        hidden.hide(viewer, profile, newest.id(), UUID.randomUUID());
+        result = analytics.recommendations(viewer, profile, 4, UUID.randomUUID());
+        assertThat(result.source()).isEqualTo(Source.FALLBACK);
+        assertThat(result.items()).extracting(PublicView::id).doesNotContain(a.id(), b.id(), c.id(), newest.id());
+        hidden.unhide(viewer, profile, newest.id(), UUID.randomUUID());
+        hidden.unhide(viewer, profile, c.id(), UUID.randomUUID());
+        assertThat(analytics.recommendations(viewer, profile, 2, UUID.randomUUID()).items()).extracting(PublicView::id)
+                .containsExactly(newest.id(), c.id());
+        assertThat(fixtureError.get()).isNull();
+    }
+
+    @Test void hiddenTitleIsAppliedToAnAnswerAlreadyInFlightWhenTheHideCommitsBeforeProjection() {
+        var a = movie(); var b = movie();
+        candidates(List.of(a.id(), b.id()));
+        responder = exchange -> {
+            // An independent Core transaction commits while the original request waits for Analytics.
+            hidden.hide(viewer, profile, a.id(), UUID.randomUUID());
+            respond(exchange, 200, mapper.writeValueAsString(new CandidateResponse(profile, clock.instant(), List.of(a.id(), b.id()))));
+        };
+        assertThat(recommendations().items()).extracting(PublicView::id).containsExactly(b.id());
+    }
+
+    /** Makes the title the newest published one, without relying on wall-clock ticks. */
+    private void newerThanAll(AdminView title) {
+        jdbc.update("UPDATE catalog_contents SET published_at = (SELECT max(published_at) + interval '1 second' FROM catalog_contents) WHERE id = ?", title.id());
     }
 
     @Test void fallbackIsTruthfulBoundedAndStillFiltersUnpublishedOrFailedMedia() {

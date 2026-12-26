@@ -6,6 +6,7 @@ import com.libra.streaming.recommendation.freshness.domain.InputTopic;
 import com.libra.streaming.recommendation.ingestion.application.CoreEventDecoder;
 import com.libra.streaming.recommendation.ingestion.domain.CatalogChange;
 import com.libra.streaming.recommendation.ingestion.domain.CoreEvent;
+import com.libra.streaming.recommendation.ingestion.domain.EngagementChange;
 import com.libra.streaming.recommendation.ingestion.domain.Envelope;
 import com.libra.streaming.recommendation.ingestion.domain.EventRejection;
 import com.libra.streaming.recommendation.ingestion.domain.PlaybackProgress;
@@ -35,6 +36,7 @@ public final class JsonCoreEventDecoder implements CoreEventDecoder {
             "aggregateVersion", "occurredAt", "correlationId", "payload");
     private static final Set<String> CATALOG = Set.of("contentId", "kind", "parentId", "ordinal", "published", "active");
     private static final Set<String> PROFILE = Set.of("accountId", "profileId");
+    private static final Set<String> ENGAGEMENT = Set.of("accountId", "profileId", "contentId");
     private static final Set<String> PLAYBACK = Set.of("accountId", "profileId", "sessionId", "contentId", "assetId",
             "assetVersion", "sequence", "positionMs", "acceptedWatchedMs", "totalWatchedMs", "qualified", "state");
 
@@ -68,6 +70,7 @@ public final class JsonCoreEventDecoder implements CoreEventDecoder {
             case CATALOG -> catalog(envelope, payload);
             case PROFILES -> profile(envelope, payload);
             case PLAYBACK -> playback(envelope, payload);
+            case ENGAGEMENT -> engagement(envelope, payload);
         };
         // The Kafka key is the aggregate ID Core partitioned by; a mismatch would route facts to the wrong order.
         if (key == null || !ContractJson.UUID_TEXT.matcher(key).matches() || !UUID.fromString(key).equals(envelope.aggregateId())) {
@@ -96,6 +99,13 @@ public final class JsonCoreEventDecoder implements CoreEventDecoder {
         closed(payload, PROFILE, "PROFILE_PAYLOAD");
         return new ProfileChange(envelope, type, uuid(payload.get("accountId"), "ACCOUNT_ID"),
                 uuid(payload.get("profileId"), "PROFILE_ID"));
+    }
+
+    private static EngagementChange engagement(Envelope envelope, JsonNode payload) {
+        EngagementChange.Type type = EngagementChange.Type.fromWireName(envelope.eventType());
+        closed(payload, ENGAGEMENT, "ENGAGEMENT_PAYLOAD");
+        return new EngagementChange(envelope, type, uuid(payload.get("accountId"), "ACCOUNT_ID"),
+                uuid(payload.get("profileId"), "PROFILE_ID"), uuid(payload.get("contentId"), "CONTENT_ID"));
     }
 
     private static PlaybackProgress playback(Envelope envelope, JsonNode payload) {

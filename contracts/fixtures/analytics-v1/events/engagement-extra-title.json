@@ -1,0 +1,15 @@
+{
+  "eventId": "{{eventId}}",
+  "eventType": "TitleHidden",
+  "schemaVersion": 1,
+  "aggregateId": "{{profileId}}",
+  "aggregateVersion": 1,
+  "occurredAt": "{{occurredAt}}",
+  "correlationId": "{{correlationId}}",
+  "payload": {
+    "accountId": "{{accountId}}",
+    "profileId": "{{profileId}}",
+    "contentId": "{{movieId}}",
+    "title": "Leaked title"
+  }
+}

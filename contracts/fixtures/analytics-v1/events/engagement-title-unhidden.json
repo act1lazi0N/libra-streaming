@@ -1,0 +1,14 @@
+{
+  "eventId": "{{eventId}}",
+  "eventType": "TitleUnhidden",
+  "schemaVersion": 1,
+  "aggregateId": "{{profileId}}",
+  "aggregateVersion": 4,
+  "occurredAt": "{{occurredAt}}",
+  "correlationId": "{{correlationId}}",
+  "payload": {
+    "accountId": "{{accountId}}",
+    "profileId": "{{profileId}}",
+    "contentId": "{{movieId}}"
+  }
+}

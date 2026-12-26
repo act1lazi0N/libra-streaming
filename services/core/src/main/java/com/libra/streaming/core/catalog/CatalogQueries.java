@@ -85,8 +85,12 @@ public class CatalogQueries {
         return ids.stream().distinct().filter(byId::containsKey).limit(limit).map(byId::get).toList();
     }
 
-    public List<PublicView> newestRecommendable(int limit) {
+    /** RA06.2: the newest recommendable titles less those {@code profileId} marked "not interested". */
+    public List<PublicView> newestRecommendable(int limit, UUID profileId) {
         CatalogService.page(limit, 0);
-        return jdbc.query(PUBLIC + RECOMMENDABLE + " ORDER BY c.published_at DESC, c.id LIMIT ?", view, limit);
+        java.util.Objects.requireNonNull(profileId, "profileId");
+        return jdbc.query(PUBLIC + RECOMMENDABLE
+                + " AND NOT EXISTS (SELECT 1 FROM hidden_titles h WHERE h.profile_id = ? AND h.content_id = c.id)"
+                + " ORDER BY c.published_at DESC, c.id LIMIT ?", view, profileId, limit);
     }
 }

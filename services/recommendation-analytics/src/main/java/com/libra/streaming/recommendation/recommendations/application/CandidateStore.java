@@ -27,6 +27,12 @@ public interface CandidateStore {
     Set<UUID> completed(UUID accountId, UUID profileId);
 
     /**
+     * RA06.2: the titles the profile currently marks "not interested", by the latest applied engagement change. Empty
+     * for another account. Core filters them as well; this keeps them out of the ranked positions.
+     */
+    Set<UUID> hidden(UUID accountId, UUID profileId);
+
+    /**
      * The genres of the published revision of a movie or series, whether or not it is playable now; empty when the
      * catalog projection does not know it as a published movie or series (RA05.3, seed of a SIMILAR list).
      */

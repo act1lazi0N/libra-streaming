@@ -52,7 +52,7 @@ class InternalServiceSecurityAnalyticsTest {
                 var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(kid).build(), claims);
                 jwt.sign(new RSASSASigner(ANALYTICS.getPrivate()));
                 assertThatThrownBy(() -> decoder.decode(jwt.serialize())).isInstanceOf(BadJwtException.class);
-                for (String path : List.of("snapshots/catalog", "snapshots/profiles", "events/playback")) {
+                for (String path : List.of("snapshots/catalog", "snapshots/profiles", "events/playback", "events/engagement")) {
                     var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                             .get("/internal/v1/analytics/" + path).header("Authorization", "Bearer " + jwt.serialize()))
                             .andReturn().getResponse();

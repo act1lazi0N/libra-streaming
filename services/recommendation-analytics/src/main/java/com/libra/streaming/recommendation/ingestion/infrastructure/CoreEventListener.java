@@ -35,6 +35,10 @@ public class CoreEventListener {
             containerFactory = "analyticsListenerFactory", autoStartup = "${libra.analytics.consumers.enabled:true}")
     public void playback(ConsumerRecord<String, String> record) { receive(InputTopic.PLAYBACK, record); }
 
+    @KafkaListener(id = "analytics-engagement", topics = "core.engagement.v1", groupId = InputTopic.Groups.ENGAGEMENT,
+            containerFactory = "analyticsListenerFactory", autoStartup = "${libra.analytics.consumers.enabled:true}")
+    public void engagement(ConsumerRecord<String, String> record) { receive(InputTopic.ENGAGEMENT, record); }
+
     void receive(InputTopic topic, ConsumerRecord<String, String> record) {
         if (!topic.wireName().equals(record.topic())) { throw new IllegalStateException("Unexpected topic"); }
         EventIntake.Outcome outcome;

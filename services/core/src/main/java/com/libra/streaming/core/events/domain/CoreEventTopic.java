@@ -4,7 +4,9 @@ package com.libra.streaming.core.events.domain;
 public enum CoreEventTopic {
     CATALOG("core.catalog.v1"),
     PLAYBACK("core.playback.v1"),
-    PROFILES("core.profiles.v1");
+    PROFILES("core.profiles.v1"),
+    /** RA06.1: watchlist and "not interested" changes; aggregate = profile, version = the profile's engagement counter. */
+    ENGAGEMENT("core.engagement.v1");
 
     private final String value;
 

@@ -58,7 +58,8 @@ public class InternalServiceSecurity {
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(HttpMethod.GET, "/internal/v1/media/bindings/*").hasAuthority("SCOPE_media.bindings:read")
                         .requestMatchers(HttpMethod.GET, "/internal/v1/analytics/snapshots/catalog",
-                                "/internal/v1/analytics/snapshots/profiles", "/internal/v1/analytics/events/playback")
+                                "/internal/v1/analytics/snapshots/profiles", "/internal/v1/analytics/events/playback",
+                                "/internal/v1/analytics/events/engagement")
                                 .hasAuthority("SCOPE_" + ANALYTICS_SCOPE)
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors

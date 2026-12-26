@@ -76,7 +76,7 @@ class StatisticsApiIntegrationTest extends InternalApiFixture {
         Instant checkpoint = Instant.now().minusSeconds(60);
         confirm(checkpoint);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM input_checkpoints WHERE confirmed_at IS NULL",
-                Integer.class)).isEqualTo(2);
+                Integer.class)).isEqualTo(3);
         assertSnapshot(query(statisticsBody()), statisticsBody(), checkpoint, 0, 0, 0);
     }
 

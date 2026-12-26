@@ -2,6 +2,7 @@ package com.libra.streaming.core.integration.analytics;
 
 import com.libra.streaming.core.TestIdentityProperties;
 import com.libra.streaming.core.catalog.*;
+import com.libra.streaming.core.community.HiddenTitleService;
 import com.libra.streaming.core.identity.*;
 import com.libra.streaming.core.events.infrastructure.EventEnvelope;
 import com.libra.streaming.core.profiles.infrastructure.ProfileService;
@@ -74,6 +75,7 @@ class AnalyticsRecommendationListIntegrationTest {
     @Autowired AnalyticsClient client;
     @Autowired Validator validator;
     @Autowired CatalogService catalog;
+    @Autowired HiddenTitleService hidden;
     @Autowired MediaProjectionService media;
     @Autowired ProfileService profiles;
     @Autowired PlatformTransactionManager transactions;
@@ -392,6 +394,74 @@ class AnalyticsRecommendationListIntegrationTest {
         var requestedProfiles = new ArrayList<String>();
         for (var call : observed) { requestedProfiles.add(mapper.readTree(call.body()).path("profileId").asString()); }
         assertThat(requestedProfiles).containsExactly(profile.toString(), otherProfile.toString(), profile.toString(), otherProfile.toString());
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"personal", "similar", "popular", "new"})
+    void hiddenTitlesLeaveEveryListAndUnhideBringsThemBack(String list) throws Exception {
+        var seed = movie("Seed", Tier.FREE);
+        var a = movie("A", Tier.FREE); var b = movie("B", Tier.FREE); var c = movie("C", Tier.FREE);
+        var kind = ListKind.valueOf(list.toUpperCase(Locale.ROOT));
+        var reason = switch (kind) {
+            case PERSONAL -> Reason.GENRE_INTEREST; case SIMILAR -> Reason.SIMILAR_GENRES;
+            case POPULAR -> Reason.POPULAR; case NEW -> Reason.NEWLY_PUBLISHED;
+        };
+        String body = answer(profile, kind, List.of(new RecommendedTitle(a.id(), reason),
+                new RecommendedTitle(b.id(), reason), new RecommendedTitle(c.id(), reason)));
+        responder = exchange -> respond(exchange, 200, body);
+        assertThat(ids(result(query(list, seed.id())))).containsExactly(a.id().toString(), b.id().toString(), c.id().toString());
+
+        hidden.hide(viewer, profile, b.id(), UUID.randomUUID());
+        var actual = result(query(list, seed.id()));
+        assertThat(actual.path("source").asString()).isEqualTo("ANALYTICS");
+        assertThat(actual.path("reason").isNull()).isTrue();
+        assertThat(ids(actual)).containsExactly(a.id().toString(), c.id().toString());
+        // What another profile hides has no effect here.
+        hidden.hide(viewer, otherProfile, a.id(), UUID.randomUUID());
+        assertThat(ids(result(query(list, seed.id())))).containsExactly(a.id().toString(), c.id().toString());
+        // Unhide takes effect at once.
+        hidden.unhide(viewer, profile, b.id(), UUID.randomUUID());
+        assertThat(ids(result(query(list, seed.id())))).containsExactly(a.id().toString(), b.id().toString(), c.id().toString());
+
+        // Every title Analytics named is hidden: an honest fallback without them, newest titles for the lists that hold new ones.
+        for (var title : List.of(a, b, c)) { hidden.hide(viewer, profile, title.id(), UUID.randomUUID()); }
+        var newest = movie("Newest", Tier.FREE);
+        for (var title : List.of(a, b, c, newest)) { newerThanAll(title); }
+        String limited = query(list, seed.id()) + (list.equals("similar") ? "&limit=3" : "?limit=3");
+        actual = result(limited);
+        assertFallback(actual, "NO_VISIBLE_CANDIDATES", list);
+        assertThat(ids(actual)).doesNotContain(a.id().toString(), b.id().toString(), c.id().toString());
+        if (list.equals("personal") || list.equals("new")) { assertThat(ids(actual)).first().isEqualTo(newest.id().toString()); }
+        else { assertThat(ids(actual)).isEmpty(); }
+        assertThat(fixtureError.get()).isNull();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"personal", "similar", "popular", "new"})
+    void fallbackAfterAnalyticsFailureExcludesHiddenTitles(String list) throws Exception {
+        var seed = movie("Seed", Tier.FREE);
+        var older = movie("Older", Tier.FREE); var newest = movie("Newest", Tier.FREE);
+        newerThanAll(older); newerThanAll(newest);
+        responder = exchange -> respond(exchange, 503, "{}");
+        String limited = query(list, seed.id()) + (list.equals("similar") ? "&limit=1" : "?limit=1");
+        var actual = result(limited);
+        assertFallback(actual, "UNAVAILABLE", list);
+        if (list.equals("personal") || list.equals("new")) { assertThat(ids(actual)).containsExactly(newest.id().toString()); }
+        hidden.hide(viewer, profile, newest.id(), UUID.randomUUID());
+        actual = result(limited);
+        assertFallback(actual, "UNAVAILABLE", list);
+        if (list.equals("personal") || list.equals("new")) { assertThat(ids(actual)).containsExactly(older.id().toString()); }
+        // Another profile still sees it; unhide restores it for this one.
+        if (list.equals("personal") || list.equals("new")) {
+            assertThat(ids(result(path(otherProfile, list) + "?limit=1"))).containsExactly(newest.id().toString());
+        }
+        hidden.unhide(viewer, profile, newest.id(), UUID.randomUUID());
+        if (list.equals("personal") || list.equals("new")) { assertThat(ids(result(limited))).containsExactly(newest.id().toString()); }
+    }
+
+    /** Makes the title the newest published one, without relying on wall-clock ticks. */
+    private void newerThanAll(AdminView title) {
+        jdbc.update("UPDATE catalog_contents SET published_at = (SELECT max(published_at) + interval '1 second' FROM catalog_contents) WHERE id = ?", title.id());
     }
 
     private String answer(UUID profileId, ListKind list, List<RecommendedTitle> items) {

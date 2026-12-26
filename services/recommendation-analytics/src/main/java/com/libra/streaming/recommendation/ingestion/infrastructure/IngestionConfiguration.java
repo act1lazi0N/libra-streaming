@@ -1,6 +1,7 @@
 package com.libra.streaming.recommendation.ingestion.infrastructure;
 
 import com.libra.streaming.recommendation.catalog.application.CatalogProjection;
+import com.libra.streaming.recommendation.engagement.application.EngagementProjection;
 import com.libra.streaming.recommendation.ingestion.application.CoreEventDecoder;
 import com.libra.streaming.recommendation.ingestion.application.DeadLetters;
 import com.libra.streaming.recommendation.ingestion.application.DeadLetterRedrive;
@@ -47,9 +48,9 @@ public class IngestionConfiguration {
     @Bean
     EventIntake eventIntake(CoreEventDecoder decoder, ProcessedEvents receipts, Transactions transactions,
             CatalogProjection catalog, ProfileProjection profiles, PlaybackProjection playback,
-            ObjectProvider<IntakeProbe> probe) {
+            EngagementProjection engagement, ObjectProvider<IntakeProbe> probe) {
         // Only the RA02.5 fault-injection suites register a probe.
-        return new EventIntake(decoder, receipts, transactions, catalog, profiles, playback,
+        return new EventIntake(decoder, receipts, transactions, catalog, profiles, playback, engagement,
                 probe.getIfAvailable(() -> IntakeProbe.NONE));
     }
 }

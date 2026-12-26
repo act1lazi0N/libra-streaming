@@ -10,7 +10,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -57,7 +59,7 @@ public class ProfileRecommendations {
     }
 
     /**
-     * Empty until all three input topics have a confirmed checkpoint: the answer is then "not ready", never an empty
+     * Empty until every input topic has a confirmed checkpoint: the answer is then "not ready", never an empty
      * list. The checkpoint is read before any data, so the data is never older than {@code updatedAt}.
      * A profile Analytics knows nothing about (new, deleted, or of another account) gets the cold-start ranking.
      */
@@ -69,15 +71,15 @@ public class ProfileRecommendations {
         if (updatedAt.isEmpty()) { return Optional.empty(); }
         Instant now = clock.instant();
         var interests = preferences.interests(accountId, profileId);
-        var completed = candidates.completed(accountId, profileId);
+        var excluded = excluded(accountId, profileId);
         var viewers = candidates.viewersSince(Ranking.popularitySince(now));
-        var ranked = Ranking.rank(candidates.titles(), interests, viewers, completed, limit);
+        var ranked = Ranking.rank(candidates.titles(), interests, viewers, excluded, limit);
         return Optional.of(new Snapshot(profileId, updatedAt.get(), ranked));
     }
 
     /**
      * A V2 list (RA05.3). Same readiness, freshness and profile rules as {@link #forProfile}; every list leaves out the
-     * titles the profile completed. {@code seed} is required for SIMILAR and must be null otherwise.
+     * titles the profile completed or marked "not interested". {@code seed} is required for SIMILAR and must be null otherwise.
      */
     public Optional<ListSnapshot> list(UUID accountId, UUID profileId, ListKind list, UUID seed, int limit) {
         Objects.requireNonNull(accountId, "accountId");
@@ -93,15 +95,22 @@ public class ProfileRecommendations {
             return Optional.of(new ListSnapshot(profileId, list, updatedAt.get(), List.of()));
         }
         Instant now = clock.instant();
-        var completed = candidates.completed(accountId, profileId);
+        var excluded = excluded(accountId, profileId);
         var viewers = candidates.viewersSince(Ranking.popularitySince(now));
         List<RankedTitle> ranked = switch (list) {
             case PERSONAL -> Ranking.rank(candidates.titles(), preferences.interests(accountId, profileId), viewers,
-                    completed, limit);
-            case SIMILAR -> Ranking.similar(candidates.titles(), seed, seedGenres.get(), viewers, completed, limit);
-            case POPULAR -> Ranking.popular(candidates.titles(), viewers, completed, limit);
-            case NEW -> Ranking.newest(candidates.titles(), viewers, completed, limit);
+                    excluded, limit);
+            case SIMILAR -> Ranking.similar(candidates.titles(), seed, seedGenres.get(), viewers, excluded, limit);
+            case POPULAR -> Ranking.popular(candidates.titles(), viewers, excluded, limit);
+            case NEW -> Ranking.newest(candidates.titles(), viewers, excluded, limit);
         };
         return Optional.of(new ListSnapshot(profileId, list, updatedAt.get(), ranked));
+    }
+
+    /** Titles no list may place: completed ones (RA05.2) and those marked "not interested" (RA06.2). */
+    private Set<UUID> excluded(UUID accountId, UUID profileId) {
+        var excluded = new HashSet<>(candidates.completed(accountId, profileId));
+        excluded.addAll(candidates.hidden(accountId, profileId));
+        return excluded;
     }
 }

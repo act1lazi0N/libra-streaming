@@ -82,11 +82,42 @@ class ProfileRecommendationsListTest {
         // The seed's genres come first, so an unknown seed is answered before the heavier reads.
         if (list == ListKind.SIMILAR) { order.verify(candidates).genresOf(seed); }
         order.verify(candidates).completed(account, profile);
+        order.verify(candidates).hidden(account, profile);
         order.verify(candidates).viewersSince(now.minus(Duration.ofDays(7)));
         order.verify(candidates).titles();
         if (list == ListKind.PERSONAL) { order.verify(preferences).interests(account, profile); }
         else { verifyNoInteractions(preferences); }
         order.verifyNoMoreInteractions();
+    }
+
+    @ParameterizedTest
+    @EnumSource(ListKind.class)
+    void aHiddenTitleIsAbsentFromEveryListAndStaysForOtherProfiles(ListKind list) {
+        var drama = List.of("drama");
+        var kept = new TitleCandidate(new UUID(0, 10), TitleCandidate.Kind.MOVIE, drama, now.minusSeconds(60));
+        var hidden = new TitleCandidate(new UUID(0, 11), TitleCandidate.Kind.MOVIE, drama, now.minusSeconds(30));
+        var completed = new TitleCandidate(new UUID(0, 12), TitleCandidate.Kind.MOVIE, drama, now.minusSeconds(45));
+        var other = new UUID(0, 99);
+        when(freshness.updatedAt(Projection.RECOMMENDATIONS)).thenReturn(Optional.of(now));
+        when(candidates.titles()).thenReturn(List.of(kept, hidden, completed));
+        when(candidates.genresOf(seed)).thenReturn(Optional.of(drama));
+        when(candidates.viewersSince(any())).thenReturn(Map.of(kept.titleId(), 5L, hidden.titleId(), 9L,
+                completed.titleId(), 7L));
+        when(preferences.interests(any(), any())).thenReturn(GenreInterests.none());
+        when(candidates.hidden(account, profile)).thenReturn(Set.of(hidden.titleId()));
+        when(candidates.completed(account, profile)).thenReturn(Set.of(completed.titleId()));
+        when(candidates.hidden(account, other)).thenReturn(Set.of());
+        when(candidates.completed(account, other)).thenReturn(Set.of());
+        var mine = recommendations.list(account, profile, list, seedFor(list), 100).orElseThrow();
+        assertThat(mine.titles()).extracting(RankedTitle::titleId).contains(kept.titleId())
+                .doesNotContain(hidden.titleId(), completed.titleId());
+        var theirs = recommendations.list(account, other, list, seedFor(list), 100).orElseThrow();
+        assertThat(theirs.titles()).extracting(RankedTitle::titleId).contains(kept.titleId(), hidden.titleId());
+        // After the title is un-hidden it is rankable again.
+        when(candidates.hidden(account, profile)).thenReturn(Set.of());
+        assertThat(recommendations.list(account, profile, list, seedFor(list), 100).orElseThrow().titles())
+                .extracting(RankedTitle::titleId).contains(kept.titleId(), hidden.titleId())
+                .doesNotContain(completed.titleId());
     }
 
     @Test

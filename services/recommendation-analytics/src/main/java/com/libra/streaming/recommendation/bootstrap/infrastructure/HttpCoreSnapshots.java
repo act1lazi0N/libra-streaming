@@ -111,9 +111,16 @@ public final class HttpCoreSnapshots implements CoreSnapshots {
     }
 
     @Override
-    public SnapshotPages.PlaybackPage playback(String after, int limit) {
+    public SnapshotPages.EventPage playback(String after, int limit) { return replay("events/playback", after, limit); }
+
+    @Override
+    public SnapshotPages.EventPage engagement(String after, int limit) {
+        return replay("events/engagement", after, limit);
+    }
+
+    private SnapshotPages.EventPage replay(String path, String after, int limit) {
         if (after != null && !CURSOR.matcher(after).matches()) { throw failure("CORE_BODY"); }
-        JsonNode root = fetch("events/playback", after, limit);
+        JsonNode root = fetch(path, after, limit);
         try {
             JsonNode items = page(root, "events", limit);
             var events = new ArrayList<SnapshotPages.ReplayedEvent>();
@@ -124,7 +131,7 @@ public final class HttpCoreSnapshots implements CoreSnapshots {
             }
             String next = root.get("next").isNull() ? null : text(root.get("next"), "NEXT");
             require(next == null || CURSOR.matcher(next).matches());
-            return new SnapshotPages.PlaybackPage(events, next);
+            return new SnapshotPages.EventPage(events, next);
         } catch (RuntimeException invalid) { throw failure("CORE_BODY"); }
     }
 

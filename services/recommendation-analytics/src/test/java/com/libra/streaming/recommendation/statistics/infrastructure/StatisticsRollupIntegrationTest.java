@@ -530,10 +530,15 @@ class StatisticsRollupIntegrationTest {
         }
 
         @Override
-        public SnapshotPages.PlaybackPage playback(String after, int limit) {
+        public SnapshotPages.EventPage playback(String after, int limit) {
             assertThat(after).isNull();
             playbackCalls++;
-            return new SnapshotPages.PlaybackPage(events, null);
+            return new SnapshotPages.EventPage(events, null);
+        }
+
+        @Override
+        public SnapshotPages.EventPage engagement(String after, int limit) {
+            return new SnapshotPages.EventPage(List.of(), null);
         }
     }
 }

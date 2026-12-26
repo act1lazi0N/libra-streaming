@@ -89,17 +89,17 @@ class CommunityIntegrationTest {
     @Test void watchlistIsIdempotentProfileScopedAndRemovedWithProfile() throws Exception {
         var movie = movie();
         var second = profiles.create(viewer, "Second", UUID.randomUUID());
-        race(() -> { watchlist.add(viewer, profile, movie.id()); return true; },
-                () -> { watchlist.add(viewer, profile, movie.id()); return true; });
+        race(() -> { watchlist.add(viewer, profile, movie.id(), UUID.randomUUID()); return true; },
+                () -> { watchlist.add(viewer, profile, movie.id(), UUID.randomUUID()); return true; });
         assertThat(watchlist.list(viewer, profile, 20, 0)).hasSize(1);
         assertThat(watchlist.list(viewer, second.id(), 20, 0)).isEmpty();
-        assertThatThrownBy(() -> watchlist.add(admin, profile, movie.id())).hasMessage("NOT_FOUND");
-        assertThatThrownBy(() -> watchlist.remove(admin, profile, movie.id())).hasMessage("NOT_FOUND");
+        assertThatThrownBy(() -> watchlist.add(admin, profile, movie.id(), UUID.randomUUID())).hasMessage("NOT_FOUND");
+        assertThatThrownBy(() -> watchlist.remove(admin, profile, movie.id(), UUID.randomUUID())).hasMessage("NOT_FOUND");
         assertThatThrownBy(() -> watchlist.list(admin, profile, 20, 0)).hasMessage("NOT_FOUND");
-        watchlist.add(viewer, second.id(), movie.id());
+        watchlist.add(viewer, second.id(), movie.id(), UUID.randomUUID());
         profiles.delete(viewer, second.id(), second.version(), UUID.randomUUID());
         assertThat(jdbc.queryForObject("SELECT count(*) FROM watchlist_entries WHERE profile_id = ?", Integer.class, second.id())).isZero();
-        watchlist.remove(viewer, profile, movie.id()); watchlist.remove(viewer, profile, movie.id());
+        watchlist.remove(viewer, profile, movie.id(), UUID.randomUUID()); watchlist.remove(viewer, profile, movie.id(), UUID.randomUUID());
         assertThat(watchlist.list(viewer, profile, 20, 0)).isEmpty();
     }
 
@@ -107,15 +107,15 @@ class CommunityIntegrationTest {
         var series = publish(create(Kind.SERIES, null, null));
         var season = publish(create(Kind.SEASON, series.id(), 1));
         var draft = create(Kind.MOVIE, null, null);
-        assertThatThrownBy(() -> watchlist.add(viewer, profile, season.id())).hasMessage("INVALID_REQUEST");
-        assertThatThrownBy(() -> watchlist.add(viewer, profile, draft.id())).hasMessage("NOT_FOUND");
-        watchlist.add(viewer, profile, series.id());
+        assertThatThrownBy(() -> watchlist.add(viewer, profile, season.id(), UUID.randomUUID())).hasMessage("INVALID_REQUEST");
+        assertThatThrownBy(() -> watchlist.add(viewer, profile, draft.id(), UUID.randomUUID())).hasMessage("NOT_FOUND");
+        watchlist.add(viewer, profile, series.id(), UUID.randomUUID());
         catalog.edit(admin, series.id(), new Edit(series.version(), new Metadata("Secret draft", "", List.of(), 2026, "en", List.of(), List.of(), Tier.FREE)));
         assertThat(watchlist.list(viewer, profile, 20, 0).getFirst().title()).isEqualTo("Title");
         var current = catalog.get(admin, series.id());
         catalog.unpublish(admin, series.id(), new Version(current.version()), UUID.randomUUID());
         assertThat(watchlist.list(viewer, profile, 20, 0)).isEmpty();
-        watchlist.remove(viewer, profile, series.id());
+        watchlist.remove(viewer, profile, series.id(), UUID.randomUUID());
     }
 
     @Test void reviewRequiresOneQualifiedSessionAndVerifiedLiveAccount() {
@@ -310,10 +310,10 @@ class CommunityIntegrationTest {
         var unverified = actor(false, "USER");
         var temporary = profiles.create(unverified, "Temporary", UUID.randomUUID());
         var movie = movie();
-        watchlist.add(unverified, temporary.id(), movie.id());
+        watchlist.add(unverified, temporary.id(), movie.id(), UUID.randomUUID());
         assertThat(watchlist.list(unverified, temporary.id(), 20, 0)).hasSize(1);
         race(() -> {
-            String result = attempt(() -> watchlist.add(unverified, temporary.id(), movie.id()));
+            String result = attempt(() -> watchlist.add(unverified, temporary.id(), movie.id(), UUID.randomUUID()));
             assertThat(result).isIn("OK", "NOT_FOUND"); return true;
         }, () -> { profiles.delete(unverified, temporary.id(), temporary.version(), UUID.randomUUID()); return true; });
         assertThat(jdbc.queryForObject("SELECT count(*) FROM watchlist_entries WHERE profile_id = ?", Integer.class, temporary.id())).isZero();

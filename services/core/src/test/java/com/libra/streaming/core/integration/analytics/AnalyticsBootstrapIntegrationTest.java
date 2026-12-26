@@ -2,6 +2,8 @@ package com.libra.streaming.core.integration.analytics;
 
 import com.libra.streaming.core.TestIdentityProperties;
 import com.libra.streaming.core.catalog.*;
+import com.libra.streaming.core.community.HiddenTitleService;
+import com.libra.streaming.core.community.WatchlistService;
 import com.libra.streaming.core.events.infrastructure.EventEnvelope;
 import com.libra.streaming.core.identity.IdentityPrincipal;
 import com.libra.streaming.core.integration.delivery.DeliveryStore;
@@ -68,6 +70,8 @@ class AnalyticsBootstrapIntegrationTest {
     @Autowired MediaProjectionService media;
     @Autowired ProfileService profiles;
     @Autowired PlaybackService playback;
+    @Autowired WatchlistService watchlist;
+    @Autowired HiddenTitleService hidden;
     @Autowired DeliveryStore delivery;
     @Autowired PlatformTransactionManager transactions;
     @Autowired ObjectMapper mapper;
@@ -197,8 +201,84 @@ class AnalyticsBootstrapIntegrationTest {
         }
     }
 
+    @Test void engagementPagesReplayOnlyEngagementEventsInInsertOrderWithThePlaybackCursor() throws Exception {
+        var movie = publish(ready(create(Kind.MOVIE, null, null)), UUID.randomUUID());
+        var other = publish(ready(create(Kind.MOVIE, null, null)), UUID.randomUUID());
+        UUID profile = profiles.list(viewer).getFirst().id();
+        UUID session = playback.admit(viewer, new Admission(profile, movie.id())).view().sessionId();
+        assertThat(playback.progress(viewer, session, new Progress(1, 0, 0, State.PLAYING), UUID.randomUUID()).accepted()).isTrue();
+        watchlist.add(viewer, profile, movie.id(), UUID.randomUUID());
+        hidden.hide(viewer, profile, other.id(), UUID.randomUUID());
+        watchlist.remove(viewer, profile, movie.id(), UUID.randomUUID());
+        hidden.unhide(viewer, profile, other.id(), UUID.randomUUID());
+        watchlist.add(viewer, profile, other.id(), UUID.randomUUID());
+        var orderedIds = jdbc.queryForList("SELECT event_id::text FROM outbox_events WHERE topic = 'core.engagement.v1' ORDER BY created_at, event_id", String.class);
+        assertThat(orderedIds).hasSize(5);
+
+        var events = pages("events/engagement", 2, "events");
+        assertThat(events).extracting(n -> n.path("eventId").asString()).containsExactlyElementsOf(orderedIds).doesNotHaveDuplicates();
+        assertThat(events).extracting(n -> n.path("eventType").asString()).containsExactly("WatchlistItemAdded", "TitleHidden",
+                "WatchlistItemRemoved", "TitleUnhidden", "WatchlistItemAdded");
+        assertThat(events).extracting(n -> n.path("aggregateVersion").asLong()).containsExactly(1L, 2L, 3L, 4L, 5L);
+        // Playback replay holds no engagement event.
+        var playbackIds = pages("events/playback", 2, "events").stream().map(n -> n.path("eventId").asString()).toList();
+        assertThat(playbackIds).isNotEmpty().doesNotContainAnyElementsOf(orderedIds);
+        assertThat(jdbc.queryForList("SELECT event_id::text FROM outbox_events WHERE topic = 'core.playback.v1' ORDER BY created_at, event_id", String.class))
+                .containsExactlyElementsOf(playbackIds);
+
+        // The bodies are what the real publisher would send to the live topic: same serializer, same key.
+        clock.advance(3600);
+        var published = new HashMap<String, JsonNode>();
+        for (var job = delivery.claim(DeliveryStore.Kind.OUTBOX); job.isPresent(); job = delivery.claim(DeliveryStore.Kind.OUTBOX)) {
+            var value = job.get();
+            if (value.topic().equals("core.engagement.v1")) {
+                published.put(value.id().toString(), mapper.readTree(value.body()));
+                assertThat(value.key()).isEqualTo(profile.toString());
+            }
+            assertThat(delivery.acknowledged(value)).isTrue();
+        }
+        assertThat(published.keySet()).containsExactlyInAnyOrderElementsOf(orderedIds);
+        for (JsonNode event : events) {
+            fields(event, "eventId", "eventType", "schemaVersion", "aggregateId", "aggregateVersion", "occurredAt", "correlationId", "payload");
+            fields(event.path("payload"), "accountId", "profileId", "contentId");
+            assertThat(uuid(event.path("aggregateId"))).isEqualTo(profile);
+            assertThat(uuid(event.path("payload").path("profileId"))).isEqualTo(profile);
+            assertThat(uuid(event.path("payload").path("accountId"))).isEqualTo(viewer.accountId());
+            uuid(event.path("eventId")); uuid(event.path("correlationId")); uuid(event.path("payload").path("contentId"));
+            Instant.parse(event.path("occurredAt").asString());
+            assertThat(event).isEqualTo(published.get(event.path("eventId").asString()));
+        }
+
+        // Cursor semantics are those of /events/playback: a full page carries the cursor of its last event.
+        JsonNode first = page("events/engagement?limit=2", "events");
+        assertThat(first.path("events")).extracting(n -> n.path("eventId").asString()).containsExactlyElementsOf(orderedIds.subList(0, 2));
+        assertThat(first.path("next").asString()).matches("\\d{1,19}\\.[0-9a-f-]{36}").endsWith("." + orderedIds.get(1));
+        JsonNode rest = page("events/engagement?limit=500&after=" + first.path("next").asString(), "events");
+        assertThat(rest.path("events")).extracting(n -> n.path("eventId").asString()).containsExactlyElementsOf(orderedIds.subList(2, 5));
+        assertThat(rest.path("next").isNull()).isTrue();
+        JsonNode exact = page("events/engagement?limit=5", "events");
+        assertThat(exact.path("events").size()).isEqualTo(5);
+        assertThat(exact.path("next").isString()).isTrue();
+        JsonNode empty = page("events/engagement?limit=5&after=" + exact.path("next").asString(), "events");
+        assertThat(empty.path("events").isEmpty()).isTrue();
+        assertThat(empty.path("next").isNull()).isTrue();
+        assertThat(page("events/engagement?limit=6", "events").path("next").isNull()).isTrue();
+    }
+
+    @Test void engagementReplayRequiresTheBootstrapScope() throws Exception {
+        String path = "events/engagement";
+        assertThat(get(path, "analytics.bootstrap:read").statusCode()).isEqualTo(200);
+        assertThat(rawGet(path, null).statusCode()).isEqualTo(401);
+        assertThat(rawGet(path, "Bearer not-a-token").statusCode()).isEqualTo(401);
+        assertThat(rawGet(path, "Basic dXNlcjpwYXNz").statusCode()).isEqualTo(401);
+        assertThat(get(path, "media.bindings:read").statusCode()).isEqualTo(403);
+        assertThat(get(path, "recommendations:read").statusCode()).isEqualTo(403);
+        assertThat(get(path, null).statusCode()).isEqualTo(403);
+        assertThat(get("events/playback", "media.bindings:read").statusCode()).isEqualTo(403);
+    }
+
     @Test void invalidLimitsAndCursorsReturnNoStoreProblems() throws Exception {
-        for (String endpoint : List.of("snapshots/catalog", "snapshots/profiles", "events/playback")) {
+        for (String endpoint : List.of("snapshots/catalog", "snapshots/profiles", "events/playback", "events/engagement")) {
             for (String query : List.of("limit=0", "limit=501", "limit=abc", "after=not-a-uuid",
                     "after=ABCDEFAB-1234-1234-1234-ABCDEFABCDEF", "after=123.bad-cursor")) {
                 var response = get(endpoint + "?" + query);
@@ -245,15 +325,22 @@ class AnalyticsBootstrapIntegrationTest {
         assertThat(page.path("next").isNull() || page.path("next").isString()).isTrue();
         return page;
     }
-    private HttpResponse<String> get(String path) throws Exception {
-        var claims = new JWTClaimsSet.Builder().issuer("libra-analytics-services").subject("libra-analytics")
+    private HttpResponse<String> get(String path) throws Exception { return get(path, "analytics.bootstrap:read"); }
+    private HttpResponse<String> get(String path, String scope) throws Exception {
+        var builder = new JWTClaimsSet.Builder().issuer("libra-analytics-services").subject("libra-analytics")
                 .audience("libra-core-internal").jwtID(UUID.randomUUID().toString())
                 .issueTime(Date.from(clock.instant())).expirationTime(Date.from(clock.instant().plusSeconds(60)))
-                .claim("purpose", "service-access").claim("scope", "analytics.bootstrap:read").build();
-        var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("bootstrap").build(), claims);
+                .claim("purpose", "service-access");
+        if (scope != null) { builder.claim("scope", scope); }
+        var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("bootstrap").build(), builder.build());
         jwt.sign(new RSASSASigner(BOOTSTRAP.getPrivate()));
-        return http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/v1/analytics/" + path))
-                .timeout(Duration.ofSeconds(20)).header("Authorization", "Bearer " + jwt.serialize()).GET().build(), HttpResponse.BodyHandlers.ofString());
+        return rawGet(path, "Bearer " + jwt.serialize());
+    }
+    private HttpResponse<String> rawGet(String path, String authorization) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/v1/analytics/" + path))
+                .timeout(Duration.ofSeconds(20)).GET();
+        if (authorization != null) { request.header("Authorization", authorization); }
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
     private static void fields(JsonNode node, String... names) {
         assertThat(node.isObject()).isTrue();
