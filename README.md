@@ -201,7 +201,7 @@ separate service work.
 Recommendation & Analytics roadmap (RA01.1). It fixes data ownership between Core and
 Analytics, the consumed `core.catalog.v1`/`core.profiles.v1`/`core.playback.v1` rules,
 statistics and freshness semantics, error codes (contract 1.1.0) and the V1 versioning
-policy. The shared corpus `contracts/fixtures/analytics-v1` (79 fixtures) is checked by
+policy. The shared corpus `contracts/fixtures/analytics-v1` (88 fixtures) is checked by
 `infra/ci/check_contracts.py`. Core integration tests prove that Core's outbox records
 and query bodies equal the fixtures, and that Core's adapter reaches the declared outcome
 for every downstream body. They found that Core accepted epoch timestamps, Base64 UUIDs
@@ -256,8 +256,8 @@ one full watch and every title at 6 h, and split a title equally over its genres
 `POST /internal/v1/recommendations/query` now ranks published, playable movies and
 series: genre matches first, then titles watched by the most accounts in 7 days, then
 the newest. Completed titles are left out. A profile without history gets the
-popular-then-new list, and the answer is 503 until the catalog, profile and playback
-checkpoints are all confirmed.
+popular-then-new list, and the answer is 503 until the catalog, profile, playback and
+(since RA06.1) engagement checkpoints are all confirmed.
 
 RA03.1–RA03.5 build the viewer web app in `web/`. See
 [Core client, session and profiles](docs/web-session-ra03-1.md),
@@ -290,3 +290,12 @@ selected it (genre interest, similar genres, popular or newly published) and the
 keeps only titles it can still show, falls back honestly (its own newest titles, or nothing for popular and similar)
 and never grants playback from a recommendation. The home page shows personal, popular and new rows; title pages show
 similar titles. `infra/smoke/check-web-ra05.ps1` runs the RA03, RA04 and RA05 browser suites in one disposable stack.
+
+RA06.1–RA06.2 add the watchlist and "Không quan tâm" as profile lists.
+See [watchlist events](docs/analytics-watchlist-events-ra06-1.md) and
+[not interested](docs/analytics-not-interested-ra06-2.md). Every real change is a `core.engagement.v1` event on the
+profile's own version sequence; existing watchlist entries were turned into events by Core's V10, so Analytics'
+bootstrap replays them from the outbox. `GET/PUT/DELETE /v1/profiles/{id}/hidden-titles[/{contentId}]` hides a title
+and undoes it; Core drops hidden titles from every recommendation response at once, fallback included; real changes
+are limited to 60 per account in 10 minutes. `infra/smoke/check-analytics-ra06.ps1` checks the flow through the real
+Kafka topic.
