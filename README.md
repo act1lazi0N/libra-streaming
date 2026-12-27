@@ -288,8 +288,9 @@ RA05.3–RA05.4 bring recommendations to Core and the web as four lists. See
 [recommendation hardening](docs/analytics-recommendation-hardening-ra05-4.md). Each item carries the rule that
 selected it (genre interest, similar genres, popular or newly published) and the algorithm version `rules-v1`; Core
 keeps only titles it can still show, falls back honestly (its own newest titles, or nothing for popular and similar)
-and never grants playback from a recommendation. The home page shows personal, popular and new rows; title pages show
-similar titles. `infra/smoke/check-web-ra05.ps1` runs the RA03, RA04 and RA05 browser suites in one disposable stack.
+and never grants playback from a recommendation. The home page shows popular and new rows and, until RA06.4, the personal
+one; title pages show similar titles. `infra/smoke/check-web-ra05.ps1` runs the RA03, RA04 and RA05 browser suites in one
+disposable stack.
 
 RA06.1–RA06.2 add the watchlist and "Không quan tâm" as profile lists.
 See [watchlist events](docs/analytics-watchlist-events-ra06-1.md) and
@@ -306,3 +307,10 @@ titles, from its own history and with the point to resume, at most 30% of the re
 Analytics' personal titles; places one group cannot fill go to the other, and nothing else pads the list. A series counts
 once, with its latest unfinished playable episode. Titles the profile hid, can resume or has finished are never offered
 as discoveries. If Analytics fails, continue watching stays and discovery falls back to Core's newest titles.
+
+RA06.4 brings these lists to the web. See [recommendation cards](docs/web-recommendation-actions-ra06-4.md). Home shows
+the blended list; each card names its source and reason and can play the title, save it or hide it, with an undo in place.
+`/my-list` shows the profile's watchlist and hidden titles. Every item of the four lists and of the blended list now
+carries `play`, the movie or the episode Core chose from the profile's history; admission still decides the right to play
+and the position. Changes are shown as done only after Core confirmed them. `infra/smoke/check-web-ra06.ps1` runs the
+RA03, RA04, RA05 and RA06 browser suites in one disposable stack.

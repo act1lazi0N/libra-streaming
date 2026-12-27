@@ -30,7 +30,7 @@ first and answers an unknown seed before the heavier reads (review R4); the web 
 | Timeout (700 ms downstream) | same | FALLBACK `UNAVAILABLE`, answered in under 1.5 s; personal/new show Core's newest as NEWLY_PUBLISHED, popular/similar `[]` |
 | Invalid answers | 15 `list-*` fixtures, `RecommendationListRulesTest` | wrong profile or list, future time, duplicates, a reason outside the list, the seed in SIMILAR, PERSONAL tiers backwards: all `INVALID_RESPONSE` |
 | Cache / profile mixing | Core IT (two profiles of one account), browser test 28 | every response `no-store`; each profile gets only its own list; after a switch every request names the new profile |
-| Playback from a recommendation | Core IT, browser test 27 | a Premium title recommended to a free viewer is still refused (`PREMIUM_REQUIRED`); cards have no play control |
+| Playback from a recommendation | Core IT, browser test 27 | a Premium title recommended to a free viewer is still refused (`PREMIUM_REQUIRED`); cards had no play control until RA06.4 |
 
 ## Budget
 
@@ -65,6 +65,10 @@ Every list the page shows is compared with Core's own answer for the same profil
 | 27 | the recommended Premium movie has no play control and its page still shows the Premium denial |
 | 28 | after switching profile A → B every list request sent names B, and the rows equal Core's lists for B |
 | 29 | MOCKED: a FALLBACK personal list shows the unavailable note with a NEWLY_PUBLISHED label; an empty fallback popular list is hidden; the catalog still renders |
+
+Since RA06.4 Home shows Core's blended list where it showed the personal one: tests 25, 28 and 29 now check that row. The
+cards have a play action now, so test 27 no longer looks for its absence: it checks that admission refuses the action with
+`PREMIUM_REQUIRED`.
 
 PASS on 2026-11-24 (`WEB_RA05_BROWSER_PASS`, 5/5), in one run with RA03 (18/18) and RA04 (6/6), 29 tests in 2.6 minutes; evidence copies in `tmp/ra05/browser/`.
 
