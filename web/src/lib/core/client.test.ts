@@ -91,6 +91,18 @@ function harness(handler: Handler, overrides: Partial<CoreClientDeps> = {}) {
   };
 }
 
+/** One holder at a time, in the order of asking, like `navigator.locks` for every tab of a browser. */
+function queueingLocks(): NonNullable<CoreClientDeps["locks"]> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    request: (_name, callback) => {
+      const turn = tail.then(callback);
+      tail = turn.catch(() => undefined);
+      return turn;
+    },
+  };
+}
+
 describe("core client CSRF handling", () => {
   test("single-flights concurrent token fetches", async () => {
     const h = harness(() => json(200, { ok: true }));
@@ -329,6 +341,105 @@ describe("core client refresh", () => {
     const g = harness(() => problem(401, "INVALID_SESSION"));
     await assert.rejects(g.client.request("GET", "/me"));
     assert.equal(g.calls.length, 1);
+  });
+});
+
+describe("core client refresh across tabs", () => {
+  const unauthorized = () => problem(401, "AUTHENTICATION_REQUIRED");
+
+  /** Two tabs: one session and one lock, but a storage each, so neither ever sees the time the other one wrote. */
+  function twoTabs(handler: Handler) {
+    const locks = queueingLocks();
+    return [harness(handler, { locks, storage: memoryStorage() }), harness(handler, { locks, storage: memoryStorage() })];
+  }
+
+  test("a tab that waited for the lock asks Core and does not refresh a session the other tab renewed", async () => {
+    let renewed = false;
+    const [a, b] = twoTabs((call) => {
+      if (call.path === "/auth/refresh") {
+        renewed = true;
+        return json(200, {});
+      }
+      return renewed ? json(200, { path: call.path }) : unauthorized();
+    });
+    const results = await Promise.all([a, b].map((tab) => tab.client.request<{ path: string }>("GET", "/x")));
+    assert.deepEqual(results, [{ path: "/x" }, { path: "/x" }]);
+    assert.deepEqual(a.paths(), ["GET /x", "GET /me", "GET /auth/csrf", "POST /auth/refresh", "GET /x"]);
+    assert.deepEqual(b.paths(), ["GET /x", "GET /me", "GET /x"]);
+    assert.equal(a.signedOut() + b.signedOut(), 0);
+  });
+
+  test("an unsafe request repeated after another tab's refresh does not reuse the old CSRF token", async () => {
+    let expired = false;
+    const [, b] = twoTabs((call) => {
+      if (call.path === "/x" && expired) {
+        expired = false; // The other tab renews the session while this answer is on its way.
+        return unauthorized();
+      }
+      return json(200, {});
+    });
+    await b.client.request("POST", "/x", { body: {} });
+    expired = true;
+    await b.client.request("POST", "/x", { body: {} });
+    const posts = b.calls.filter((c) => c.path === "/x").map((c) => c.headers["X-CSRF-TOKEN"]);
+    assert.deepEqual(posts, ["tok-1", "tok-1", "tok-2"]);
+    assert.equal(b.paths().includes("POST /auth/refresh"), false);
+  });
+
+  test("when Core cannot answer the question the request fails, nothing is refreshed and nobody is signed out", async () => {
+    const failures: Array<[() => Response, (e: unknown) => boolean]> = [
+      [() => problem(503, "UNAVAILABLE"), (e) => e instanceof CoreProblem && e.status === 503],
+      [() => { throw new TypeError("offline"); }, (e) => e instanceof CoreNetworkError],
+    ];
+    for (const [fail, expected] of failures) {
+      let down = true;
+      let renewed = false;
+      const [tab] = twoTabs((call) => {
+        if (call.path === "/me" && down) return fail();
+        if (call.path === "/auth/refresh") renewed = true;
+        return renewed ? json(200, {}) : unauthorized();
+      });
+      await assert.rejects(tab.client.request("GET", "/x"), expected);
+      assert.deepEqual(tab.paths(), ["GET /x", "GET /me"]);
+      assert.equal(tab.signedOut(), 0);
+      // The lock and the single flight are free again: the next request recovers.
+      down = false;
+      await tab.client.request("GET", "/x");
+      assert.equal(renewed, true);
+    }
+  });
+
+  test("a sign-out in another tab while waiting for the lock ends the session here too", async () => {
+    const [tab] = twoTabs((call) => (call.path === "/auth/refresh" ? problem(401, "INVALID_SESSION") : unauthorized()));
+    await assert.rejects(tab.client.request("GET", "/x"), (e) => e instanceof CoreProblem && e.status === 401);
+    assert.deepEqual(tab.paths(), ["GET /x", "GET /me", "GET /auth/csrf", "POST /auth/refresh"]);
+    assert.equal(tab.signedOut(), 1);
+  });
+
+  test("a time that did arrive saves the question", async () => {
+    const storage = memoryStorage();
+    let first = true;
+    const h = harness(
+      () => {
+        if (!first) return json(200, {});
+        first = false;
+        storage.data[REFRESHED_AT_KEY] = "99999";
+        return unauthorized();
+      },
+      { locks: queueingLocks(), storage },
+    );
+    await h.client.request("GET", "/x");
+    assert.deepEqual(h.paths(), ["GET /x", "GET /x"]);
+  });
+
+  test("without locks there is nothing to wait for, so Core is not asked", async () => {
+    let renewed = false;
+    const h = harness((call) => {
+      if (call.path === "/auth/refresh") renewed = true;
+      return renewed ? json(200, {}) : unauthorized();
+    });
+    await h.client.request("GET", "/x");
+    assert.deepEqual(h.paths(), ["GET /x", "GET /auth/csrf", "POST /auth/refresh", "GET /x"]);
   });
 });
 

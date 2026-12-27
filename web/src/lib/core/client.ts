@@ -298,7 +298,7 @@ export function createCoreClient(deps: CoreClientDeps): CoreClient {
         !path.startsWith("/auth/");
       if (refreshable && !refreshed) {
         refreshed = true;
-        if (await ensureRefreshed(startedAt)) {
+        if (await ensureRefreshed(startedAt, false)) {
           continue;
         }
       }
@@ -306,9 +306,10 @@ export function createCoreClient(deps: CoreClientDeps): CoreClient {
     }
   }
 
-  function ensureRefreshed(startedAt: number): Promise<boolean> {
+  /** `force` rotates even when Core still accepts the current session (a manual refresh, no 401 behind it). */
+  function ensureRefreshed(startedAt: number, force: boolean): Promise<boolean> {
     if (!refreshInFlight) {
-      const flight = runRefresh(startedAt);
+      const flight = runRefresh(startedAt, force);
       refreshInFlight = flight;
       const release = () => {
         if (refreshInFlight === flight) {
@@ -320,12 +321,33 @@ export function createCoreClient(deps: CoreClientDeps): CoreClient {
     return refreshInFlight;
   }
 
-  function runRefresh(startedAt: number): Promise<boolean> {
+  /**
+   * Whether Core accepts this browser's cookies again, although it just answered 401: another tab renewed the session.
+   * Only a 401 says it did not. Any other failure is thrown, because it tells nothing about the session.
+   */
+  async function sessionRenewed(): Promise<boolean> {
+    try {
+      await call<AccountView>("GET", "/me", { auth: false });
+      return true;
+    } catch (error) {
+      if (error instanceof CoreProblem && error.status === 401) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  function runRefresh(startedAt: number, force: boolean): Promise<boolean> {
     const inner = async (): Promise<boolean> => {
+      // A newer time proves that the session was renewed. An older one proves nothing: another tab's write may reach
+      // this tab's localStorage only after the lock did. So under the lock Core decides, not localStorage.
       if (readRefreshedAt() > startedAt) {
         return true;
       }
       invalidateCsrf();
+      if (deps.locks && !force && (await sessionRenewed())) {
+        return true;
+      }
       try {
         await call<unknown>("POST", "/auth/refresh", {});
       } catch (error) {
@@ -379,7 +401,7 @@ export function createCoreClient(deps: CoreClientDeps): CoreClient {
     logoutAll: () => endingSession(() => call<void>("POST", "/auth/logout-all", {})),
     // Same lock + single-flight path as the automatic refresh, so a manual call cannot race it.
     refresh: async () => {
-      if (!(await ensureRefreshed(deps.now()))) {
+      if (!(await ensureRefreshed(deps.now(), true))) {
         throw new CoreProblem(401, "INVALID_SESSION", null, null);
       }
     },
