@@ -81,7 +81,8 @@ export function premiumProfiles(key: "premium_viewer" | "premium_viewer_2" | "pr
 //   account            tests (logins each)                                   total
 //   premium_viewer     1 (1), 2 (1), 3 (2: API setup + UI), 5 (1);           7
 //                      RA05 28 (2: UI + API)
-//   premium_viewer_2   6 (1), 9 (1), 10 (1), 11 (1), 12 (1)                  5
+//   premium_viewer_2   6 (1), 9 (1), 10 (1), 11 (1), 12 (1);                 7
+//                      RA06 30-35 (2: one UI and one API session shared)
 //   premium_viewer_3   13 (1), 14 (2: UI + API history), 15 (1), 16 (1),     6
 //                      18 (1)
 //   free_viewer        5 (1), 17 (1); RA04 22 (2: UI + API);                 6
@@ -91,8 +92,8 @@ export function premiumProfiles(key: "premium_viewer" | "premium_viewer_2" | "pr
 //                      here), test 8 (1, one session for the file); RA04 19
 //                      (1: UI; tests 20-21 reuse that browser session)
 //
-// The RA04 and RA05 suites (check-web-ra04.ps1, check-web-ra05.ps1) run after this one in the same process and share
-// this counter, so the rows above include them.
+// The RA04, RA05 and RA06 suites (check-web-ra04.ps1, check-web-ra05.ps1, check-web-ra06.ps1) run after this one in
+// the same process and share this counter, so the rows above include them.
 //
 // Registrations in the seed: 5 (limit 10 per address per 15 minutes).
 

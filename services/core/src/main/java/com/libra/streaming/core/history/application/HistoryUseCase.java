@@ -1,9 +1,12 @@
 package com.libra.streaming.core.history.application;
 
+import com.libra.streaming.core.history.domain.PlayTargetRules;
 import com.libra.streaming.core.history.domain.ResumeState;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -44,6 +47,14 @@ public final class HistoryUseCase {
     }
 
     public Set<UUID> finishedTitles(UUID profileId) { return store.finishedTitles(profileId); }
+
+    public Map<UUID, HistoryOperations.PlayTarget> playTargets(UUID profileId, List<UUID> titleIds) {
+        var targets = new HashMap<UUID, HistoryOperations.PlayTarget>();
+        store.playItems(profileId, titleIds).forEach((titleId, items) -> PlayTargetRules.choose(items)
+                .ifPresent(item -> targets.put(titleId, new HistoryOperations.PlayTarget(item.contentId(), item.title(),
+                        item.completed() ? 0 : item.positionMs()))));
+        return targets;
+    }
 
     private void requireOwned(UUID accountId, UUID profileId) {
         if (!store.owned(accountId, profileId)) { throw new Failure("NOT_FOUND"); }

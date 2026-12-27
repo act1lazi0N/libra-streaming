@@ -4,17 +4,18 @@ import {
 } from "../ra03/support";
 import { recordRa05Pass, resetRa05Ledger, writeRa05EvidenceWhenComplete } from "./support";
 
-// RA05.3/RA05.4: recommendation lists with reasons on the real stack, after the RA03 suite produced playback.
+// RA05.3/RA05.4: recommendation lists with reasons on the real stack, after the RA03 suite produced playback. Since
+// RA06.4 Home shows Core's blended list where it showed the personal one, and cards carry actions.
 // Every list the page shows is compared with Core's own answer for the same profile. Real throughout except test 29
 // (MOCKED, named).
 
 test.describe.configure({ mode: "serial" });
 test.setTimeout(240_000);
 
-const LISTS = /\/api\/core\/v1\/profiles\/([0-9a-f-]{36})\/recommendations\/lists\/(personal|similar|popular|new)/;
+const LISTS = /\/api\/core\/v1\/profiles\/([0-9a-f-]{36})\/recommendations\/(blended|lists\/(?:similar|popular|new))/;
 
-type Item = { content: { id: string; kind: string }; reason: string };
-type List = { source: string; reason: string | null; list: string; algorithmVersion: string | null; items: Item[] };
+type Item = { content: { id: string; kind: string }; reason: string | null; play: { contentId: string } };
+type List = { source: string; reason: string | null; algorithmVersion: string | null; items: Item[] };
 
 // Core allows 10 logins per email per 15 minutes and the RA03/RA04 suites already used some (see the budget table in
 // ../ra03/support.ts): the free viewer logs in once through the UI and once through the API for tests 25-27 and 29.
@@ -47,7 +48,7 @@ async function row(page: Page, list: string) {
 
 async function coreList(api: Api, profileId: string, list: string, seedId?: string): Promise<List> {
   const query = seedId ? `?limit=12&contentId=${seedId}` : "?limit=12";
-  const result = await api.get(`/profiles/${profileId}/recommendations/lists/${list}${query}`);
+  const result = await api.get(`/profiles/${profileId}/recommendations/${list === "blended" ? list : `lists/${list}`}${query}`);
   expect(result.status, `${list} list`).toBe(200);
   return result.body as List;
 }
@@ -85,7 +86,7 @@ test("25 the home rows show what Core answers for the profile, with the reason A
       return popular.source === "ANALYTICS" && popular.items.some((item) => item.content.id === contents.free_movie.id);
     }, () => `Popular never listed the free movie; last: ${JSON.stringify(popular)}`, 180, 3000);
     await page.reload();
-    for (const list of ["personal", "popular", "new"]) {
+    for (const list of ["blended", "popular", "new"]) {
       const expected = await coreList(api, profileId, list);
       expect(expected.source, list).toBe("ANALYTICS");
       expect(expected.algorithmVersion, list).toBe("rules-v1");
@@ -112,7 +113,7 @@ test("25 the home rows show what Core answers for the profile, with the reason A
       expect(call.cacheControl ?? "").toContain("no-store");
     }
   }
-  recordRa05Pass(25, "for the free viewer the personal, popular and new rows equal Core's lists (titles, order and "
+  recordRa05Pass(25, "for the free viewer the blended, popular and new rows equal Core's lists (titles, order and "
     + "reasons, algorithm rules-v1); popular holds the free movie the RA03 player qualified, labelled with its "
     + "popularity reason; only movies and series, never the hidden title; every list response was no-store and asked "
     + "for the selected profile");
@@ -150,14 +151,18 @@ test("27 a recommended Premium title is still refused to a free viewer", async (
     await page.goto("/");
     const card = page.locator(`[data-testid="rec-card"][data-content-id="${contents.premium_movie.id}"]`).first();
     await ui(card).toBeVisible();
-    await expect(card.getByRole("button")).toHaveCount(0);
-    await card.click();
+    await card.getByTestId("rec-title").click();
     await page.waitForURL(`**/title/${contents.premium_movie.id}`);
     await ui(page.getByTestId("play-denied")).toBeVisible();
     await expect(page.getByTestId("play-button")).toHaveCount(0);
+    // The card's play action (RA06.4) asks for admission like any other; the recommendation grants nothing.
+    await page.goto("/");
+    await card.getByTestId("rec-play").click();
+    await page.waitForURL(`**/watch/${contents.premium_movie.id}`);
+    await ui(page.getByTestId("player-denied")).toHaveAttribute("data-denial-code", "PREMIUM_REQUIRED");
   }
-  recordRa05Pass(27, "the free viewer saw the Premium movie recommended, the card offered no playback, and its page "
-    + "still showed the Premium denial from the entitlement check");
+  recordRa05Pass(27, "the free viewer saw the Premium movie recommended; its page showed the Premium denial from the "
+    + "entitlement check, and the card's play action was refused by the admission with PREMIUM_REQUIRED");
 });
 
 test("28 after a profile switch the rows are the new profile's, never the previous one's", async ({ browser }) => {
@@ -175,7 +180,7 @@ test("28 after a profile switch the rows are the new profile's, never the previo
     const after = sent.filter((call) => call.at > switched);
     expect(after.length).toBeGreaterThan(0);
     expect(after.every((call) => call.profileId === b.id), "a request sent after the switch named profile A").toBe(true);
-    for (const list of ["personal", "new"]) {
+    for (const list of ["blended", "new"]) {
       const expected = await coreList(api, b.id, list);
       await poll(async () => JSON.stringify(await row(page, list)) ===
         JSON.stringify(expected.items.map((item) => [item.content.id, item.reason])),
@@ -185,13 +190,13 @@ test("28 after a profile switch the rows are the new profile's, never the previo
     await api.dispose();
     await context.close();
   }
-  recordRa05Pass(28, "after switching from profile A to B every list request named B and the personal and new rows "
+  recordRa05Pass(28, "after switching from profile A to B every list request named B and the blended and new rows "
     + "equal Core's lists for B");
 });
 
 test("29 MOCKED: a fallback says so and an empty list is hidden", async ({ browser }) => {
   const { session: { page }, profileId } = await freeViewer(browser);
-  const mocked = ["RA05 test 29: the personal list answered FALLBACK/UNAVAILABLE with one real title",
+  const mocked = ["RA05 test 29: the blended list answered FALLBACK/UNAVAILABLE with one real title",
     "RA05 test 29: the popular list answered FALLBACK/UNAVAILABLE with no item"];
   try {
     await page.goto("/");
@@ -200,10 +205,10 @@ test("29 MOCKED: a fallback says so and an empty list is hidden", async ({ brows
     const realNew = await (await page.request.get(`/api/core/v1/profiles/${profileId}/recommendations/lists/new?limit=12`)).json() as List;
     const item = realNew.items.find((entry) => entry.content.id === newest);
     expect(item, "the new row's first card is in Core's new list").toBeDefined();
-    await page.route("**/recommendations/lists/personal**", (route) => route.fulfill({
+    await page.route("**/recommendations/blended**", (route) => route.fulfill({
       status: 200, contentType: "application/json",
-      body: JSON.stringify({ source: "FALLBACK", reason: "UNAVAILABLE", list: "personal", algorithmVersion: null,
-        updatedAt: null, items: [{ content: item!.content, reason: "NEWLY_PUBLISHED" }] }),
+      body: JSON.stringify({ source: "FALLBACK", reason: "UNAVAILABLE", blendVersion: "blend-v1", algorithmVersion: null,
+        updatedAt: null, items: [{ ...item, group: "DISCOVERY", reason: "NEWLY_PUBLISHED", resume: null }] }),
     }));
     await page.route("**/recommendations/lists/popular**", (route) => route.fulfill({
       status: 200, contentType: "application/json",
@@ -211,13 +216,14 @@ test("29 MOCKED: a fallback says so and an empty list is hidden", async ({ brows
         updatedAt: null, items: [] }),
     }));
     await page.reload();
-    await ui(page.getByTestId("rec-fallback-personal")).toBeVisible();
-    await ui(page.getByTestId("rec-row-personal").getByTestId("rec-reason").first()).toHaveText("Mới phát hành");
+    await ui(page.getByTestId("rec-fallback-blended")).toBeVisible();
+    await ui(page.getByTestId("rec-row-blended").getByTestId("rec-source").first()).toHaveText("Danh mục");
+    await ui(page.getByTestId("rec-row-blended").getByTestId("rec-reason").first()).toHaveText("Mới phát hành");
     await expect(page.getByTestId("rec-row-popular")).toHaveCount(0);
     await ui(page.getByTestId("catalog-card").first()).toBeVisible();
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
-  recordRa05Pass(29, "a FALLBACK personal list showed the unavailable note with Core's newest title labelled as new, "
+  recordRa05Pass(29, "a FALLBACK blended list showed the unavailable note with Core's newest title labelled as new, "
     + "an empty fallback popular list was hidden, and the catalog still rendered", mocked);
 });

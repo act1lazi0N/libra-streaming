@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LIBRA Core Analytics read adapters",
-    "version": "1.4.0",
-    "description": "Milestone 7. Core-only adapter; downstream Analytics implementation is separate. Cookie semantics follow core-identity.v1.json. All responses use no-store. Recommendations never grant playback rights. 500 ms downstream budget, no application retry; 15-minute freshness threshold. Full rules: docs/core-analytics-adapter.md. 1.1.0 (RA04.3) adds GET /v1/admin/statistics/report, backed by analytics-internal.v2; /v1/admin/statistics is unchanged. The report applies the same ADMIN, window and freshness rules, rejects any Analytics report that breaks the V2 consumer invariants (INVALID_RESPONSE) and names top titles from Core's catalog. Rules: docs/analytics-statistics-report-ra04-3.md. 1.2.0 (RA05.3) adds GET /v1/profiles/{profileId}/recommendations/lists/{list}, backed by analytics-internal.v2: personal, similar (contentId = a visible movie or series), popular and new lists, each item with the reason Analytics' rule gave and the algorithm version. A fallback is honest: personal and new fall back to Core's newest titles labelled NEWLY_PUBLISHED; popular and similar fall back to an empty list. Rules: docs/analytics-recommendation-lists-ra05-3.md. 1.3.0 (RA06.2): every recommendation response (V1 list and the four V2 lists, Analytics answers and fallbacks alike) leaves out the titles the profile marked 'not interested' (core-community.v1.json hidden-titles), read in the transaction that builds the response; no response shape changes. A list may then hold fewer titles than requested; it is never padded with other titles. 1.4.0 (RA06.3) adds GET /v1/profiles/{profileId}/recommendations/blended: the profile's unfinished titles (Core's own history, with the point to resume) and discovery titles (Analytics' personal list) in one list. Unfinished titles take at most 30% of the requested places; places one group cannot fill go to the other and the list is never padded with anything else. A movie or series appears once, in one group. Discovery leaves out titles the profile marked 'not interested', can resume (whether or not they are in the list) or has finished. Existing responses are unchanged. Rules: docs/analytics-blended-recommendations-ra06-3.md."
+    "version": "1.5.0",
+    "description": "Milestone 7. Core-only adapter; downstream Analytics implementation is separate. Cookie semantics follow core-identity.v1.json. All responses use no-store. Recommendations never grant playback rights. 500 ms downstream budget, no application retry; 15-minute freshness threshold. Full rules: docs/core-analytics-adapter.md. 1.1.0 (RA04.3) adds GET /v1/admin/statistics/report, backed by analytics-internal.v2; /v1/admin/statistics is unchanged. The report applies the same ADMIN, window and freshness rules, rejects any Analytics report that breaks the V2 consumer invariants (INVALID_RESPONSE) and names top titles from Core's catalog. Rules: docs/analytics-statistics-report-ra04-3.md. 1.2.0 (RA05.3) adds GET /v1/profiles/{profileId}/recommendations/lists/{list}, backed by analytics-internal.v2: personal, similar (contentId = a visible movie or series), popular and new lists, each item with the reason Analytics' rule gave and the algorithm version. A fallback is honest: personal and new fall back to Core's newest titles labelled NEWLY_PUBLISHED; popular and similar fall back to an empty list. Rules: docs/analytics-recommendation-lists-ra05-3.md. 1.3.0 (RA06.2): every recommendation response (V1 list and the four V2 lists, Analytics answers and fallbacks alike) leaves out the titles the profile marked 'not interested' (core-community.v1.json hidden-titles), read in the transaction that builds the response; no response shape changes. A list may then hold fewer titles than requested; it is never padded with other titles. 1.4.0 (RA06.3) adds GET /v1/profiles/{profileId}/recommendations/blended: the profile's unfinished titles (Core's own history, with the point to resume) and discovery titles (Analytics' personal list) in one list. Unfinished titles take at most 30% of the requested places; places one group cannot fill go to the other and the list is never padded with anything else. A movie or series appears once, in one group. Discovery leaves out titles the profile marked 'not interested', can resume (whether or not they are in the list) or has finished. Existing responses are unchanged. Rules: docs/analytics-blended-recommendations-ra06-3.md. 1.5.0 (RA06.4): every item of the four V2 lists and of the blended list also carries play, what the card's play action opens for this profile: the movie itself, or the episode of the series Core chose from the profile's own history. It names an item and never grants playback. V1 is unchanged. Rules: docs/web-recommendation-actions-ra06-4.md."
   },
   "servers": [
     {
@@ -706,7 +706,8 @@
         "additionalProperties": false,
         "required": [
           "content",
-          "reason"
+          "reason",
+          "play"
         ],
         "properties": {
           "content": {
@@ -720,6 +721,9 @@
               "POPULAR",
               "NEWLY_PUBLISHED"
             ]
+          },
+          "play": {
+            "$ref": "#/components/schemas/PlayTarget"
           }
         }
       },
@@ -802,7 +806,8 @@
           "content",
           "group",
           "reason",
-          "resume"
+          "resume",
+          "play"
         ],
         "properties": {
           "content": {
@@ -816,6 +821,9 @@
           },
           "resume": {
             "$ref": "#/components/schemas/ResumePoint"
+          },
+          "play": {
+            "$ref": "#/components/schemas/PlayTarget"
           }
         }
       },
@@ -826,7 +834,8 @@
           "content",
           "group",
           "reason",
-          "resume"
+          "resume",
+          "play"
         ],
         "properties": {
           "content": {
@@ -845,6 +854,9 @@
           },
           "resume": {
             "type": "null"
+          },
+          "play": {
+            "$ref": "#/components/schemas/PlayTarget"
           }
         }
       },
@@ -880,6 +892,33 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "PlayTarget": {
+        "type": "object",
+        "description": "What to play for this profile. A movie is its own target. A series' target is the first of these that can be played now (published under published parents, READY media): the unfinished episode watched last; the next episode not finished after the one finished last; the first episode not finished; the first episode. A continue-watching item's target is its resume point. The access tier is not considered: the playback admission decides the right to play and the opening position.",
+        "additionalProperties": false,
+        "required": [
+          "contentId",
+          "title",
+          "positionMs"
+        ],
+        "properties": {
+          "contentId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The movie or the episode"
+          },
+          "title": {
+            "type": "string",
+            "description": "The movie's or the episode's own title"
+          },
+          "positionMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Above 0 when the target is unfinished; 0 plays from the start"
           }
         }
       },

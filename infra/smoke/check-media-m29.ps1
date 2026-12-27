@@ -19,7 +19,7 @@
 # kills, pauses and restarts this project's own services while it drives the slice through the ingress.
 # -Milestone 36 skips phase 1 and runs media_m36_restart.py (check-media-m36.ps1 passes it): the retained-state
 # restart of the whole packaged stack takes Compose down without volumes, then up again with the same keys.
-param([string]$Python = 'python', [ValidateSet('29', '30', '33', '34', '36', 'RA03', 'RA04', 'RA05', 'RA06')][string]$Milestone = '29')
+param([string]$Python = 'python', [ValidateSet('29', '30', '33', '34', '36', 'RA03', 'RA04', 'RA05', 'RA06', 'RA06-WEB')][string]$Milestone = '29')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'assert-compose-removed.ps1')
 $repository = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -34,12 +34,14 @@ $compose = @('compose', '--project-name', $project, '--profile', 'full', '--env-
 # recommendation lists, after both. -Milestone RA06 (check-analytics-ra06.ps1) builds the same stack and seed with the
 # Analytics bootstrap (Analytics->Core) enabled, then runs infra/smoke/analytics_ra06_engagement.py instead of the
 # browser: watchlist and "not interested" changes through Core, the real core.engagement.v1 topic and Analytics, and
-# the blended list.
+# the blended list. -Milestone RA06-WEB (check-web-ra06.ps1) is the RA05 browser run, then e2e/ra06: the blended row,
+# the cards' actions and the profile's lists.
 $ra06 = $Milestone -eq 'RA06'
-$ra05 = $Milestone -eq 'RA05'
-$ra04 = $Milestone -in @('RA04', 'RA05')
-$ra03 = $Milestone -in @('RA03', 'RA04', 'RA05', 'RA06')
-$browser = $Milestone -in @('33', 'RA03', 'RA04', 'RA05', 'RA06')
+$ra06Web = $Milestone -eq 'RA06-WEB'
+$ra05 = $Milestone -in @('RA05', 'RA06-WEB')
+$ra04 = $Milestone -in @('RA04', 'RA05', 'RA06-WEB')
+$ra03 = $Milestone -in @('RA03', 'RA04', 'RA05', 'RA06', 'RA06-WEB')
+$browser = $Milestone -in @('33', 'RA03', 'RA04', 'RA05', 'RA06', 'RA06-WEB')
 if ($Milestone -eq '33') { $compose += @('--file', (Join-Path $PSScriptRoot 'compose.browser-m33.yaml')) }
 if ($ra03) { $compose += @('--file', (Join-Path $PSScriptRoot 'compose.web-ra03.yaml')) }
 $ra03Work = Join-Path $verification 'ra03'
@@ -52,6 +54,7 @@ if ($browser) { $evidence = @(Join-Path $verification 'media-m33.json') }
 if ($ra03) { $evidence = @(Join-Path $verification 'web-ra03.json') }
 if ($ra04) { $evidence += Join-Path $verification 'web-ra04.json' }
 if ($ra05) { $evidence += Join-Path $verification 'web-ra05.json' }
+if ($ra06Web) { $evidence += Join-Path $verification 'web-ra06.json' }
 if ($ra06) { $evidence = @(Join-Path $verification 'analytics-ra06.json') }
 $faults = $Milestone -eq '34'
 if ($faults) { $evidence = @(Join-Path $verification 'media-m34.json') }
@@ -64,7 +67,7 @@ $names = @('LIBRA_M29_ADMIN_PASSWORD', 'LIBRA_M29_ENV_FILE', 'LIBRA_M33_BASE_URL
     'LIBRA_M33_ADMIN_PASSWORD', 'LIBRA_M33_RUN_ID', 'DEBUG', 'DEBUG_FILE', 'PWDEBUG', 'PW_TEST_HTML_REPORT_OPEN',
     'PLAYWRIGHT_BROWSERS_PATH', 'LIBRA_RA03_BASE_URL', 'LIBRA_RA03_MAIL_URL', 'LIBRA_RA03_SEED', 'LIBRA_RA03_EVIDENCE',
     'LIBRA_RA03_RUN_ID', 'LIBRA_RA03_INGRESS_PORT', 'LIBRA_RA03_SEED_ADMIN_EMAIL', 'LIBRA_RA03_SEED_ADMIN_PASSWORD',
-    'LIBRA_RA04_EVIDENCE', 'LIBRA_RA05_EVIDENCE') + @(
+    'LIBRA_RA04_EVIDENCE', 'LIBRA_RA05_EVIDENCE', 'LIBRA_RA06_EVIDENCE') + @(
     Get-Content -Raw (Join-Path $repository 'infra/compose.yaml'), (Join-Path $PSScriptRoot 'compose.media-m29.yaml'),
         (Join-Path $PSScriptRoot 'compose.browser-m33.yaml'), (Join-Path $PSScriptRoot 'compose.web-ra03.yaml') |
         Select-String -AllMatches '\$\{([A-Z0-9_]+)' | ForEach-Object { $_.Matches } |
@@ -255,6 +258,7 @@ try {
         Set-Smoke 'LIBRA_RA03_EVIDENCE' $evidence[0]
         if ($ra04) { Set-Smoke 'LIBRA_RA04_EVIDENCE' $evidence[1] }
         if ($ra05) { Set-Smoke 'LIBRA_RA05_EVIDENCE' $evidence[2] }
+        if ($ra06Web) { Set-Smoke 'LIBRA_RA06_EVIDENCE' $evidence[3] }
         if ($env:LIBRA_VERIFY_RUN_ID) { Set-Smoke 'LIBRA_RA03_RUN_ID' $env:LIBRA_VERIFY_RUN_ID }
         if ($ra06) {
             & $Python infra/smoke/analytics_ra06_engagement.py --base-url "http://$ingress" --seed $seedFile `
@@ -266,7 +270,7 @@ try {
         # administrator password lives in the seed file the specs need; every other variable, the generated private
         # keys among them, is withheld for the run and restored for Compose's own cleanup.
         $visible = @('LIBRA_RA03_BASE_URL', 'LIBRA_RA03_MAIL_URL', 'LIBRA_RA03_SEED', 'LIBRA_RA03_EVIDENCE', 'LIBRA_RA03_RUN_ID',
-            'LIBRA_RA04_EVIDENCE', 'LIBRA_RA05_EVIDENCE')
+            'LIBRA_RA04_EVIDENCE', 'LIBRA_RA05_EVIDENCE', 'LIBRA_RA06_EVIDENCE')
         $withheld = @{}
         foreach ($name in $names) {
             if ($name -notin $visible) {
@@ -276,7 +280,10 @@ try {
         }
         $pnpm = if ($IsWindows) { 'pnpm.cmd' } else { 'pnpm' }
         Push-Location (Join-Path $repository 'web')
-        $specs = @('e2e/ra03') + $(if ($ra04) { @('e2e/ra04') } else { @() }) + $(if ($ra05) { @('e2e/ra05') } else { @() })
+        $specs = @('e2e/ra03')
+        if ($ra04) { $specs += 'e2e/ra04' }
+        if ($ra05) { $specs += 'e2e/ra05' }
+        if ($ra06Web) { $specs += 'e2e/ra06' }
         try { & $pnpm exec playwright test @specs } finally {
             Pop-Location
             foreach ($name in $withheld.Keys) { Set-Smoke $name $withheld[$name] }

@@ -59,7 +59,12 @@ public final class AnalyticsModels {
     /** Core's list answer (core-analytics.v1 1.2.0). A fallback never claims a reason Core did not apply. */
     public record RecommendationList(Source source, Failure reason, String list, String algorithmVersion,
             Instant updatedAt, List<ListItem> items) {}
-    public record ListItem(PublicView content, Reason reason) {}
+    public record ListItem(PublicView content, Reason reason, Play play) {}
+    /**
+     * What a card's play action opens for this profile (RA06.4): the movie itself, or the episode Core chose, and where
+     * it stands. It grants nothing: admission decides the right and the opening position.
+     */
+    public record Play(UUID contentId, String title, long positionMs) {}
 
     // Core's blended list (core-analytics.v1 1.4.0, RA06.3).
     public enum Group { CONTINUE_WATCHING, DISCOVERY }
@@ -67,7 +72,7 @@ public final class AnalyticsModels {
     public record BlendedRecommendations(Source source, Failure reason, String blendVersion, String algorithmVersion,
             Instant updatedAt, List<BlendedItem> items) {}
     /** {@code reason} belongs to a discovery title, {@code resume} to a continue-watching one; the other is null. */
-    public record BlendedItem(PublicView content, Group group, Reason reason, Resume resume) {}
+    public record BlendedItem(PublicView content, Group group, Reason reason, Resume resume, Play play) {}
     /** What to play: the movie itself or the series' episode. Admission still decides the right and the position. */
     public record Resume(UUID contentId, String title, long positionMs, long durationMs, Instant updatedAt) {}
     public record Result<T>(T value, Failure failure) {

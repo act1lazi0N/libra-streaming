@@ -2,6 +2,7 @@ package com.libra.streaming.core.integration.analytics;
 
 import com.libra.streaming.core.api.DomainException;
 import com.libra.streaming.core.catalog.CatalogModels.Kind;
+import com.libra.streaming.core.catalog.CatalogModels.PublicView;
 import com.libra.streaming.core.catalog.CatalogQueries;
 import com.libra.streaming.core.history.application.HistoryOperations;
 import com.libra.streaming.core.identity.IdentityAccess;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -89,7 +91,7 @@ public class AnalyticsReadAccess {
                 return new RecommendationList(Source.ANALYTICS, null, name, value.algorithmVersion(), value.updatedAt(),
                         List.of());
             }
-            var visible = visible(value, hidden, limit);
+            var visible = visible(profileId, value, hidden, limit);
             if (!visible.isEmpty()) {
                 return new RecommendationList(Source.ANALYTICS, null, name, value.algorithmVersion(), value.updatedAt(),
                         visible);
@@ -97,7 +99,7 @@ public class AnalyticsReadAccess {
             reason = Failure.NO_VISIBLE_CANDIDATES;
         }
         List<ListItem> fallback = list == ListKind.PERSONAL || list == ListKind.NEW
-                ? newest(hidden, limit) : List.of();
+                ? newest(profileId, hidden, limit) : List.of();
         return new RecommendationList(Source.FALLBACK, reason, name, null, null, fallback);
     }
     /**
@@ -119,32 +121,44 @@ public class AnalyticsReadAccess {
             }
         }
         var unfinished = catalog.recommendedCandidates(resumes.keySet().stream().limit(limit).toList(), limit).stream()
-                .map(view -> new BlendedItem(view, Group.CONTINUE_WATCHING, null, resumes.get(view.id()))).toList();
+                .map(view -> {
+                    var resume = resumes.get(view.id());
+                    return new BlendedItem(view, Group.CONTINUE_WATCHING, null, resume,
+                            new Play(resume.contentId(), resume.title(), resume.positionMs()));
+                }).toList();
         var excluded = new HashSet<>(hidden);
         excluded.addAll(resumes.keySet());
         excluded.addAll(history.finishedTitles(profileId));
         Failure reason = response.failure();
-        var discovery = reason == null ? visible(response.value(), excluded, limit) : List.<ListItem>of();
+        var discovery = reason == null ? visible(profileId, response.value(), excluded, limit) : List.<ListItem>of();
         if (reason == null && discovery.isEmpty()) { reason = Failure.NO_VISIBLE_CANDIDATES; }
-        if (reason != null) { discovery = newest(excluded, limit); }
+        if (reason != null) { discovery = newest(profileId, excluded, limit); }
         var items = BlendRules.blend(unfinished, discovery.stream()
-                .map(item -> new BlendedItem(item.content(), Group.DISCOVERY, item.reason(), null)).toList(), limit);
+                .map(item -> new BlendedItem(item.content(), Group.DISCOVERY, item.reason(), null, item.play()))
+                .toList(), limit);
         return reason == null
                 ? new BlendedRecommendations(Source.ANALYTICS, null, BlendRules.VERSION,
                         response.value().algorithmVersion(), response.value().updatedAt(), items)
                 : new BlendedRecommendations(Source.FALLBACK, reason, BlendRules.VERSION, null, null, items);
     }
     /** Analytics' titles Core can show, in Analytics' order and with its reasons, less {@code excluded}. */
-    private List<ListItem> visible(RecommendationListResponse value, Set<UUID> excluded, int limit) {
+    private List<ListItem> visible(UUID profileId, RecommendationListResponse value, Set<UUID> excluded, int limit) {
         var reasons = new HashMap<UUID, Reason>();
         value.items().forEach(item -> reasons.put(item.contentId(), item.reason()));
-        return catalog.recommendedCandidates(value.items().stream().map(RecommendedTitle::contentId)
-                        .filter(id -> !excluded.contains(id)).toList(), limit).stream()
-                .map(view -> new ListItem(view, reasons.get(view.id()))).toList();
+        return items(profileId, catalog.recommendedCandidates(value.items().stream().map(RecommendedTitle::contentId)
+                .filter(id -> !excluded.contains(id)).toList(), limit), reasons::get);
     }
-    private List<ListItem> newest(Set<UUID> excluded, int limit) {
-        return catalog.newestRecommendable(limit, excluded).stream()
-                .map(view -> new ListItem(view, Reason.NEWLY_PUBLISHED)).toList();
+    private List<ListItem> newest(UUID profileId, Set<UUID> excluded, int limit) {
+        return items(profileId, catalog.newestRecommendable(limit, excluded), id -> Reason.NEWLY_PUBLISHED);
+    }
+    /** Every item says what to play; a title that lost its last playable item since it was selected is left out. */
+    private List<ListItem> items(UUID profileId, List<PublicView> views, Function<UUID, Reason> reason) {
+        var targets = history.playTargets(profileId, views.stream().map(PublicView::id).toList());
+        return views.stream().filter(view -> targets.containsKey(view.id())).map(view -> {
+            var target = targets.get(view.id());
+            return new ListItem(view, reason.apply(view.id()),
+                    new Play(target.contentId(), target.title(), target.positionMs()));
+        }).toList();
     }
     @Transactional
     public Recommendations project(IdentityPrincipal actor, UUID profileId, int limit, Result<CandidateResponse> response) {

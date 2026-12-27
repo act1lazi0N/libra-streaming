@@ -6,6 +6,7 @@ import com.libra.streaming.core.identity.IdentityAccess;
 import com.libra.streaming.core.identity.IdentityPrincipal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -50,7 +51,7 @@ public class HistoryService implements HistoryOperations {
         useCase.clear(current.accountId(), profileId, contentId);
     }
 
-    /** Caller holds the account lock and has checked that the account owns the profile; so for the next method. */
+    /** Caller holds the account lock and has checked that the account owns the profile; so for the next methods. */
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public List<UnfinishedTitle> unfinishedTitles(UUID profileId) { return useCase.unfinishedTitles(profileId); }
@@ -58,4 +59,10 @@ public class HistoryService implements HistoryOperations {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public Set<UUID> finishedTitles(UUID profileId) { return useCase.finishedTitles(profileId); }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<UUID, PlayTarget> playTargets(UUID profileId, List<UUID> titleIds) {
+        return useCase.playTargets(profileId, titleIds);
+    }
 }

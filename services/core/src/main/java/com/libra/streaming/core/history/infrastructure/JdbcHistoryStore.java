@@ -3,11 +3,15 @@ package com.libra.streaming.core.history.infrastructure;
 import com.libra.streaming.core.history.application.HistoryOperations.HistoryView;
 import com.libra.streaming.core.history.application.HistoryOperations.UnfinishedTitle;
 import com.libra.streaming.core.history.application.HistoryStore;
+import com.libra.streaming.core.history.domain.PlayTargetRules;
 import com.libra.streaming.core.history.domain.ResumeState;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -128,5 +132,46 @@ public class JdbcHistoryStore implements HistoryStore {
                             AND episode.published_revision IS NOT NULL
                             AND episode.id NOT IN (SELECT id FROM finished))
                 """, UUID.class, profileId));
+    }
+
+    @Override
+    public Map<UUID, List<PlayTargetRules.Item>> playItems(UUID profileId, List<UUID> titleIds) {
+        var items = new HashMap<UUID, List<PlayTargetRules.Item>>();
+        if (titleIds.isEmpty()) { return items; }
+        // An episode that cannot be played stays: when it was finished it still marks the profile's place in the series.
+        jdbc.query("""
+                SELECT item.title_id, item.id, r.metadata->>'title' AS title,
+                    item.published AND r.content_id IS NOT NULL AND b.id IS NOT NULL AS playable,
+                    COALESCE(h.completed, FALSE) AS completed, COALESCE(h.position_ms, 0) AS position_ms, h.updated_at
+                FROM (
+                    SELECT id AS title_id, id, published_revision, active_binding, TRUE AS published,
+                        0 AS season_ordinal, 0 AS ordinal
+                    FROM catalog_contents WHERE id = ANY (?) AND kind = 'MOVIE'
+                    UNION ALL
+                    SELECT series.id, episode.id, episode.published_revision, episode.active_binding,
+                        series.published_revision IS NOT NULL AND season.published_revision IS NOT NULL,
+                        season.ordinal, episode.ordinal
+                    FROM catalog_contents series
+                    JOIN catalog_contents season ON season.parent_id = series.id
+                    JOIN catalog_contents episode ON episode.parent_id = season.id
+                    WHERE series.id = ANY (?) AND series.kind = 'SERIES'
+                ) item
+                LEFT JOIN catalog_revisions r ON r.content_id = item.id AND r.revision = item.published_revision
+                LEFT JOIN catalog_media_bindings b ON b.id = item.active_binding AND b.state = 'READY'
+                LEFT JOIN watch_history h ON h.profile_id = ? AND h.content_id = item.id
+                ORDER BY item.title_id, item.season_ordinal, item.ordinal
+                """, statement -> {
+            var ids = statement.getConnection().createArrayOf("uuid", titleIds.toArray());
+            statement.setArray(1, ids);
+            statement.setArray(2, ids);
+            statement.setObject(3, profileId);
+        }, row -> {
+            var watchedAt = row.getTimestamp("updated_at");
+            items.computeIfAbsent(row.getObject("title_id", UUID.class), id -> new ArrayList<>())
+                    .add(new PlayTargetRules.Item(row.getObject("id", UUID.class), row.getString("title"),
+                            row.getBoolean("playable"), row.getBoolean("completed"), row.getLong("position_ms"),
+                            watchedAt == null ? null : watchedAt.toInstant()));
+        });
+        return items;
     }
 }

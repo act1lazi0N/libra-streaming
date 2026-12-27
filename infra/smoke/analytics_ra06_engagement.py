@@ -1,8 +1,8 @@
-"""RA06.1-RA06.3 on the real stack: watchlist and "not interested" changes go from Core's API through the outbox, the
+"""RA06.1-RA06.4 on the real stack: watchlist and "not interested" changes go from Core's API through the outbox, the
 real Kafka topic core.engagement.v1 and Analytics' consumer into its projection, Analytics' bootstrap replays the
 topic from Core, and Core filters a hidden title out of its recommendations at once. Then real playback progress makes
-titles unfinished and finished, and Core blends them with Analytics' titles, Analytics stopped included. Reads the RA03
-seed file for a Premium viewer with two profiles. Never prints credentials, cookies, tokens or bodies."""
+titles unfinished and finished, and Core blends them with Analytics' titles, names what each one plays, Analytics stopped
+included. Reads the RA03 seed file for a Premium viewer with two profiles. Never prints credentials, cookies, tokens or bodies."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -51,7 +51,7 @@ def personal(viewer, profile):
 
 
 def ids(listing):
-    """Content IDs of a V2 list, whose items are {content, reason}."""
+    """Content IDs of a V2 list, whose items are {content, reason, play}."""
     return [item["content"]["id"] for item in listing["items"]]
 
 
@@ -63,6 +63,12 @@ def blended(viewer, profile):
 def places(listing):
     """(content ID, group, ID to resume) of a blended list, in order."""
     return [(item["content"]["id"], item["group"], (item["resume"] or {}).get("contentId")) for item in listing["items"]]
+
+
+def plays(listing):
+    """Content ID -> (ID, title and position of what the entry plays)."""
+    return {item["content"]["id"]: (item["play"]["contentId"], item["play"]["title"], item["play"]["positionMs"])
+            for item in listing["items"]}
 
 
 def watch(viewer, profile, content, position):
@@ -79,17 +85,27 @@ def report(viewer, session, sequence, position):
 
 
 def check_blend(stack, viewer, profile, contents):
-    """RA06.3 with the seed's three titles: a free movie, a Premium movie and a series of two episodes."""
+    """RA06.3-RA06.4 with the seed's three titles: a free movie, a Premium movie and a series of two episodes."""
     movie, premium, series, episode = (contents[key]["id"] for key in ("free_movie", "premium_movie", "series", "episode_1"))
+    def target(key, position=0):
+        return contents[key]["id"], contents[key]["title"], position
+
     before = blended(viewer, profile)
     require(before["source"] == "ANALYTICS" and before["blendVersion"] == "blend-v1"
             and [place[1] for place in places(before)] == ["DISCOVERY"] * 3
             and ids(before) == ids(personal(viewer, profile)),
             "Without history the blended list must be Analytics' personal list")
     passed("Blend: with nothing unfinished the list is Analytics' personal list, in its order")
+    require(plays(before) == {movie: target("free_movie"), premium: target("premium_movie"), series: target("episode_1")},
+            "A movie must play itself and a series never watched its first episode")
 
     session = watch(viewer, profile, movie, 10_000)
-    watch(viewer, profile, episode, 5_000)
+    episode_session = watch(viewer, profile, episode, 5_000)
+    require(plays(blended(viewer, profile)) == {movie: target("free_movie", 10_000), premium: target("premium_movie"),
+                                                series: target("episode_1", 5_000)},
+            "An unfinished title must play what was watched, at the accepted position")
+    passed("Play target: a series never watched named its first episode; unfinished titles named the item watched and "
+           "Core's accepted position")
     require(places(blended(viewer, profile)) == [(series, "CONTINUE_WATCHING", episode), (movie, "CONTINUE_WATCHING", movie),
                                                  (premium, "DISCOVERY", None)],
             "Two unfinished titles and the one left to discover must share the list")
@@ -120,6 +136,14 @@ def check_blend(stack, viewer, profile, contents):
             "Continue watching must survive an Analytics outage beside Core's own newest titles")
     passed("Blend: with Analytics stopped, continue watching kept its place and resume point; discovery fell back to "
            "Core's newest titles without the finished movie")
+
+    report(viewer, episode_session, 2, episode_session["durationMs"])
+    alone = blended(viewer, profile)
+    require(alone["source"] == "FALLBACK" and all(place[1] == "DISCOVERY" for place in places(alone))
+            and plays(alone) == {series: target("episode_2"), premium: target("premium_movie")},
+            "After the first episode the series must play the second one from its start")
+    passed("Play target: the first episode finished while Analytics was stopped, and the series named the second one in the "
+           "next response")
 
 
 def main():

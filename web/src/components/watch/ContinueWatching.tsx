@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { fetchContinueWatching, progressFraction } from "@/lib/playback/history";
+import { fetchContinueWatching } from "@/lib/playback/history";
 import { useProfiles } from "@/lib/session/profile-context";
 import { useCoreClient, useSession } from "@/lib/session/session-context";
 import { useProfileScoped } from "@/lib/session/use-profile-scoped";
+import { ProgressBar } from "./ProgressBar";
 
 /** The selected profile's unfinished titles; the whole row is hidden when there is nothing to resume. */
 export function ContinueWatching() {
@@ -22,32 +23,19 @@ export function ContinueWatching() {
         Tiếp tục xem
       </h2>
       <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {items.data.map((item) => {
-          const percent = Math.round(progressFraction(item) * 100);
-          return (
-            <li key={item.contentId}>
-              <Link
-                href={`/watch/${encodeURIComponent(item.contentId)}`}
-                data-testid="continue-item"
-                data-content-id={item.contentId}
-                className="block rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 hover:border-zinc-600"
-              >
-                <span className="block truncate font-medium text-zinc-100">{item.title}</span>
-                <span
-                  role="progressbar"
-                  aria-label="Tiến độ xem"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={percent}
-                  data-testid="continue-progress"
-                  className="mt-3 block h-1.5 overflow-hidden rounded-full bg-zinc-800"
-                >
-                  <span className="block h-full bg-amber-400" style={{ width: `${percent}%` }} />
-                </span>
-              </Link>
-            </li>
-          );
-        })}
+        {items.data.map((item) => (
+          <li key={item.contentId}>
+            <Link
+              href={`/watch/${encodeURIComponent(item.contentId)}`}
+              data-testid="continue-item"
+              data-content-id={item.contentId}
+              className="block rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 hover:border-zinc-600"
+            >
+              <span className="block truncate font-medium text-zinc-100">{item.title}</span>
+              <ProgressBar item={item} testId="continue-progress" />
+            </Link>
+          </li>
+        ))}
       </ul>
     </section>
   );

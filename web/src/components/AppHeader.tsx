@@ -27,6 +27,11 @@ export function AppHeader() {
                     {selected.name}
                   </span>
                 ) : null}
+                {selected ? (
+                  <Link href="/my-list" data-testid="header-my-list" className="text-amber-400 hover:underline">
+                    Danh sách của tôi
+                  </Link>
+                ) : null}
                 {state.account.role === "ADMIN" ? (
                   <Link href="/admin/statistics" data-testid="header-statistics" className="text-amber-400 hover:underline">
                     Thống kê

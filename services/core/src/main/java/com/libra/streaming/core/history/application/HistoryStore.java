@@ -1,8 +1,10 @@
 package com.libra.streaming.core.history.application;
 
+import com.libra.streaming.core.history.domain.PlayTargetRules;
 import com.libra.streaming.core.history.domain.ResumeState;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -22,4 +24,7 @@ public interface HistoryStore {
     List<HistoryOperations.UnfinishedTitle> unfinishedTitles(UUID profileId);
 
     Set<UUID> finishedTitles(UUID profileId);
+
+    /** By title, in viewing order: the movie, or every episode of the series, playable now or not. */
+    Map<UUID, List<PlayTargetRules.Item>> playItems(UUID profileId, List<UUID> titleIds);
 }

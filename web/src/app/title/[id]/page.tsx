@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { TitleActions } from "@/components/engagement/TitleActions";
 import { PlayControl } from "@/components/title/PlayControl";
 import { PlayableBadges } from "@/components/title/PlayableBadges";
 import { RecommendationRow } from "@/components/recommendations/RecommendationRow";
@@ -103,10 +104,13 @@ export default function TitlePage() {
         </div>
       )}
 
+      {content.kind === "MOVIE" || content.kind === "SERIES" ? (
+        <TitleActions contentId={content.id} title={meta.title} />
+      ) : null}
       {content.kind === "SERIES" ? <SeasonList seriesId={content.id} /> : null}
       {content.kind === "MOVIE" || content.kind === "SERIES" ? (
         <div className="mt-10">
-          <RecommendationRow list="similar" seed={content.id} />
+          <RecommendationRow row="similar" seed={content.id} />
         </div>
       ) : null}
     </main>

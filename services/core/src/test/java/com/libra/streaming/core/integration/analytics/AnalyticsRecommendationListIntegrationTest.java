@@ -175,13 +175,28 @@ class AnalyticsRecommendationListIntegrationTest {
         }
         if (!value.path("updatedAt").isNull()) { Instant.parse(value.path("updatedAt").asString()); }
         for (var item : value.path("items")) {
-            assertThat(item.propertyNames()).containsExactlyInAnyOrder("content", "reason");
+            assertThat(item.propertyNames()).containsExactlyInAnyOrder("content", "reason", "play");
+            assertPlayShape(item);
             assertThat(item.path("reason").asString()).isIn("GENRE_INTEREST", "SIMILAR_GENRES", "POPULAR", "NEWLY_PUBLISHED");
             assertThat(item.path("content").propertyNames()).containsExactlyInAnyOrder("id", "kind", "parentId",
                     "ordinal", "revision", "metadata", "mediaReady", "durationSeconds", "publishedAt");
             UUID.fromString(item.path("content").path("id").asString());
         }
         assertNothingPrivate(value);
+    }
+
+    /** Every item says what to play: a movie names itself, a series one of its episodes. */
+    private static void assertPlayShape(tools.jackson.databind.JsonNode item) {
+        var play = item.path("play");
+        assertThat(play.propertyNames()).containsExactlyInAnyOrder("contentId", "title", "positionMs");
+        assertThat(play.path("positionMs").asLong(-1)).isGreaterThanOrEqualTo(0);
+        String title = item.path("content").path("id").asString();
+        if (item.path("content").path("kind").asString().equals("MOVIE")) {
+            assertThat(play.path("contentId").asString()).isEqualTo(title);
+            assertThat(play.path("title").asString()).isEqualTo(item.path("content").path("metadata").path("title").asString());
+        } else {
+            assertThat(play.path("contentId").asString()).isNotEqualTo(title);
+        }
     }
 
     private void assertNothingPrivate(tools.jackson.databind.JsonNode value) {
@@ -706,6 +721,103 @@ class AnalyticsRecommendationListIntegrationTest {
         assertThat(observed).hasSize(1);
     }
 
+    // --- RA06.4: what a card's play action opens ---
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"personal", "similar", "popular", "new"})
+    void everyListNamesTheEpisodeToPlayAndFollowsTheProfilesHistory(String list) throws Exception {
+        var seed = movie("Seed", Tier.FREE);
+        var movie = movie("Movie", Tier.FREE);
+        var series = publish(create(Kind.SERIES, null, null, "Series", Tier.FREE));
+        // Created against viewing order: season 2 first, and in season 1 episode 2 before episode 1.
+        var second = publish(create(Kind.SEASON, series.id(), 2, "Season 2", Tier.FREE));
+        var third = publish(ready(create(Kind.EPISODE, second.id(), 1, "S2E1", Tier.PREMIUM)));
+        var first = publish(create(Kind.SEASON, series.id(), 1, "Season 1", Tier.FREE));
+        var two = publish(ready(create(Kind.EPISODE, first.id(), 2, "S1E2", Tier.FREE)));
+        var one = publish(ready(create(Kind.EPISODE, first.id(), 1, "S1E1", Tier.FREE)));
+        var broken = publish(ready(create(Kind.EPISODE, first.id(), 3, "S1E3 with failed media", Tier.FREE)));
+        jdbc.update("UPDATE catalog_media_bindings SET state = 'FAILED' WHERE content_id = ?", broken.id());
+        ready(create(Kind.EPISODE, first.id(), 4, "S1E4 draft", Tier.FREE));
+        var kind = ListKind.valueOf(list.toUpperCase(Locale.ROOT));
+        var reason = switch (kind) {
+            case PERSONAL -> Reason.GENRE_INTEREST; case SIMILAR -> Reason.SIMILAR_GENRES;
+            case POPULAR -> Reason.POPULAR; case NEW -> Reason.NEWLY_PUBLISHED;
+        };
+        String body = answer(profile, kind, List.of(new RecommendedTitle(series.id(), reason),
+                new RecommendedTitle(movie.id(), reason)));
+        responder = exchange -> respond(exchange, 200, body);
+
+        assertPlays(result(query(list, seed.id())), one, "S1E1", 0, movie, 0);
+        // Unfinished titles stay in these lists: their card opens where the profile stopped.
+        watch(two.id(), 30_000);
+        watch(movie.id(), 45_000);
+        assertPlays(result(query(list, seed.id())), two, "S1E2", 30_000, movie, 45_000);
+        // Finished: on to the next season, whose episode is Premium. The list names it, admission refuses it.
+        watch(two.id(), 120_000);
+        watch(movie.id(), 120_000);
+        assertPlays(result(query(list, seed.id())), third, "S2E1", 0, movie, 0);
+        var refused = request(viewer, "POST", "/v1/playback/sessions",
+                mapper.writeValueAsString(new Admission(profile, third.id())), true);
+        assertThat(refused.statusCode()).isEqualTo(403);
+        assertThat(mapper.readTree(refused.body()).path("code").asString()).isEqualTo("PREMIUM_REQUIRED");
+        // The finished episode marks the place even when it is no longer published.
+        whileUnpublished(two, () -> assertPlays(result(query(list, seed.id())), third, "S2E1", 0, movie, 0));
+        // Another profile, which watched nothing, starts at the first one.
+        responder = exchange -> respond(exchange, 200, answer(otherProfile, kind, List.of(
+                new RecommendedTitle(series.id(), reason), new RecommendedTitle(movie.id(), reason))));
+        assertPlays(result(path(otherProfile, list) + (list.equals("similar") ? "?contentId=" + seed.id() : "")),
+                one, "S1E1", 0, movie, 0);
+        // The next episode disappears, then its season: back to the one never watched.
+        responder = exchange -> respond(exchange, 200, body);
+        publish(whileUnpublished(third, () -> assertPlays(result(query(list, seed.id())), one, "S1E1", 0, movie, 0)));
+        assertPlays(result(query(list, seed.id())), third, "S2E1", 0, movie, 0);
+        whileUnpublished(second, () -> assertPlays(result(query(list, seed.id())), one, "S1E1", 0, movie, 0));
+    }
+
+    @Test void blendAndItsFallbackNameTheEpisodeAfterTheOneFinished() throws Exception {
+        var series = publish(create(Kind.SERIES, null, null, "Series", Tier.FREE));
+        var season = publish(create(Kind.SEASON, series.id(), 1, "Season", Tier.FREE));
+        var one = publish(ready(create(Kind.EPISODE, season.id(), 1, "Episode 1", Tier.FREE)));
+        var two = publish(ready(create(Kind.EPISODE, season.id(), 2, "Episode 2", Tier.FREE)));
+        var movie = movie("Movie", Tier.FREE);
+        only(series, movie);
+        String body = answer(profile, ListKind.PERSONAL, List.of(new RecommendedTitle(series.id(), Reason.GENRE_INTEREST),
+                new RecommendedTitle(movie.id(), Reason.POPULAR)));
+        responder = exchange -> respond(exchange, 200, body);
+        assertPlays(blended(profile, 12), one, "Episode 1", 0, movie, 0);
+        // While the episode is unfinished the series is in continue watching and plays its resume point.
+        watch(one.id(), 20_000);
+        var actual = blended(profile, 12);
+        assertThat(groups(actual)).containsExactly("C", "D");
+        assertPlays(actual, one, "Episode 1", 20_000, movie, 0);
+        // Finished, the series is a discovery again and goes on with the next episode; opening it changes nothing.
+        watch(one.id(), 120_000);
+        playback.admit(viewer, new Admission(profile, two.id()));
+        actual = blended(profile, 12);
+        assertThat(groups(actual)).containsExactly("D", "D");
+        assertPlays(actual, two, "Episode 2", 0, movie, 0);
+        // Core's own fallback chooses the same way.
+        newerThanAll(movie); newerThanAll(series);
+        responder = exchange -> respond(exchange, 503, "{}");
+        actual = blended(profile, 12);
+        assertThat(actual.path("source").asString()).isEqualTo("FALLBACK");
+        assertPlays(actual, two, "Episode 2", 0, movie, 0);
+        assertPlays(result(path(profile, "new")), two, "Episode 2", 0, movie, 0);
+    }
+
+    /** The first item is the series with this target, the second the movie. */
+    private static void assertPlays(tools.jackson.databind.JsonNode value, AdminView episode, String title, long positionMs,
+            AdminView movie, long moviePositionMs) {
+        assertThat(value.path("items")).hasSize(2);
+        var play = value.path("items").get(0).path("play");
+        assertThat(play.path("contentId").asString()).as(title).isEqualTo(id(episode));
+        assertThat(play.path("title").asString()).isEqualTo(title);
+        assertThat(play.path("positionMs").asLong()).isEqualTo(positionMs);
+        play = value.path("items").get(1).path("play");
+        assertThat(play.path("contentId").asString()).isEqualTo(id(movie));
+        assertThat(play.path("positionMs").asLong()).isEqualTo(moviePositionMs);
+    }
+
     private tools.jackson.databind.JsonNode blended(UUID id, int limit) throws Exception {
         return result("/v1/profiles/" + id + "/recommendations/blended?limit=" + limit);
     }
@@ -747,7 +859,8 @@ class AnalyticsRecommendationListIntegrationTest {
         assertThat(value.propertyNames()).containsExactlyInAnyOrder(
                 "source", "reason", "blendVersion", "algorithmVersion", "updatedAt", "items");
         for (var item : value.path("items")) {
-            assertThat(item.propertyNames()).containsExactlyInAnyOrder("content", "group", "reason", "resume");
+            assertThat(item.propertyNames()).containsExactlyInAnyOrder("content", "group", "reason", "resume", "play");
+            assertPlayShape(item);
             assertThat(item.path("content").path("kind").asString()).isIn("MOVIE", "SERIES");
             boolean unfinished = item.path("group").asString().equals("CONTINUE_WATCHING");
             if (!unfinished) { assertThat(item.path("group").asString()).isEqualTo("DISCOVERY"); }
@@ -756,6 +869,9 @@ class AnalyticsRecommendationListIntegrationTest {
             if (unfinished) {
                 assertThat(item.path("resume").propertyNames()).containsExactlyInAnyOrder(
                         "contentId", "title", "positionMs", "durationMs", "updatedAt");
+                for (String field : List.of("contentId", "title", "positionMs")) {
+                    assertThat(item.path("play").path(field)).isEqualTo(item.path("resume").path(field));
+                }
             } else {
                 assertThat(item.path("reason").asString()).isIn("GENRE_INTEREST", "POPULAR", "NEWLY_PUBLISHED");
             }

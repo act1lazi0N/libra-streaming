@@ -8,9 +8,9 @@ export default function Home() {
   return (
     <main data-testid="home" className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <ContinueWatching />
-      <RecommendationRow list="personal" />
-      <RecommendationRow list="popular" />
-      <RecommendationRow list="new" />
+      <RecommendationRow row="blended" />
+      <RecommendationRow row="popular" />
+      <RecommendationRow row="new" />
       <CatalogGrid />
     </main>
   );
