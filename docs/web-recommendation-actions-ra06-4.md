@@ -100,7 +100,8 @@ installed Google Chrome).
 
 An independent review (three reviewers and one verifier, reading only) reported 17 findings, one of them twice. The
 verifier confirmed all but one, which belongs to RA06.5 (see Limits), and found one more in a fix. All confirmed
-findings were fixed except one, the older refresh race that made RA03 test 2 fail in the first browser run (see Limits):
+findings were fixed. One of them, the older refresh race that made RA03 test 2 fail in the first browser run, was fixed
+afterwards in the session client (finding W1 in [RA03.1](web-session-ra03-1.md)). The others:
 
 - web: "Danh sách của tôi" said that nothing was saved right after the first title was, and kept saying so if the list
   could not be read again; hiding a title took the focus from a viewer who had moved on; an error stayed beside a change
@@ -177,9 +178,10 @@ PostgreSQL behind the repository's Nginx. What the page shows is compared with C
 RA05 tests 25, 27, 28 and 29 follow the new Home (see [RA05.4](analytics-recommendation-hardening-ra05-4.md)).
 
 Runs: the first one, on 2026-12-26, failed in RA03 test 2 (33 passed, 1 failed, 1 not run) because of the refresh race
-described in Limits. The next three passed 35 of 35 (RA03 18, RA04 6, RA05 5, RA06 6): on 2026-12-26 before the gate,
-and on 2026-12-27 with the gate's JARs, before and after the last web fix. The evidence is that of the last run (3.3 minutes
-of tests). The disposable stack left no container, image or volume behind.
+described in [RA03.1](web-session-ra03-1.md) (finding W1). The next three passed 35 of 35 (RA03 18, RA04 6, RA05 5,
+RA06 6): on 2026-12-26 before the gate, and on 2026-12-27 with the gate's JARs, before and after the last web fix. The
+evidence is that of the last run (3.3 minutes of tests). The disposable stack left no container, image or volume behind.
+With the race fixed on top of RA06.4 the suite passed 35 of 35 again, on 2026-12-27 (3.0 minutes of tests).
 
 ### Real stack, Analytics stopped
 
@@ -198,9 +200,4 @@ the second one in the next response.
   during them are RA06.5.
 - Saving a title does not change the ranking yet; Analytics only stores it.
 - Recommendations stay in the row's order until Home is opened again: a title saved or hidden does not bring in others.
-- Two tabs that reload at the same moment without an access cookie sometimes refresh the session twice instead of once
-  (7 of 80 rounds of RA03 test 2's scenario against a stub Core). Both refreshes succeed and the session stays. The
-  likely cause, read from the code and not measured, is in the session client of RA03.1: after waiting for the lock a
-  tab reads `localStorage`, which the other tab's write may not have reached yet. RA06.4 did not change it. It made
-  the first browser run above fail.
 - Local evidence only; the CI workflow was not run remotely.
