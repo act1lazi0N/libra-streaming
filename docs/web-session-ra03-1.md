@@ -2,6 +2,7 @@
 
 Verification date: 2026-11-21.
 Status: VERIFIED_LOCAL (one Windows workstation with Docker Desktop; the CI workflow was not run remotely).
+Amended 2026-12-27: how a tab that waited for the refresh lock decides (finding W1).
 
 ## Scope
 
@@ -26,9 +27,16 @@ Contract and migration changes: none. One Core fix (C1, below) changes no contra
   failure). A `403 ACCESS_DENIED` on an unsafe request is treated as a stale token: one fresh token, one retry.
 - **Refresh.** A `401 AUTHENTICATION_REQUIRED`/`INVALID_CREDENTIALS` on a non-`/auth/` path runs one refresh, then
   retries the request exactly once. Refresh is serialized across tabs with the Web Locks API (`libra-auth-refresh`)
-  and single-flight inside a tab. Inside the lock, a `localStorage` timestamp newer than the request's start means
-  another tab already rotated, so no second refresh is sent. Core revokes the whole session family when a consumed
-  refresh token is replayed; serializing is what prevents that. A refresh `401` signs out (no loop).
+  and single-flight inside a tab. Core revokes the whole session family when a consumed refresh token is replayed;
+  serializing is what prevents that. A refresh `401` signs out (no loop).
+- **Did another tab refresh already?** Decided inside the lock. A `localStorage` timestamp newer than the request's
+  start proves it, and no refresh is sent. An older or missing one proves nothing (finding W1), so the client asks Core
+  with `GET /me`, without automatic refresh: 200 means the session was renewed and the request is repeated; only 401
+  leads to a refresh; any other failure ends the request with that error, without a refresh or a sign-out. If another
+  tab signed out meanwhile, the answer is 401, the refresh fails with 401 and this tab signs out too. The cost is one
+  `GET /me` per refresh, and a refresh is due once per ten-minute access credential; Core does not rate-limit `/me`,
+  while refreshes count against 60 per minute and IP. Two callers do not ask: a manual `refresh()`, which has no 401
+  behind it, and a browser without Web Locks, where the answer could be outdated at once (see Limits).
 - **Anonymous loads.** A non-identity hint `localStorage["libra.auth.present"]` is set after a successful login,
   refresh or `/me` and removed on every sign-out. The initial `/me` refreshes only when the hint exists. Without it, a
   logged-out visitor's page load made a pointless refresh (the first browser run counted 22); all users behind the
@@ -73,11 +81,35 @@ fetch a token before every unsafe call, which is why it was never seen.
   `loginRefreshAndLogoutRequireCsrfAndOldHeaderFailsAfterRotation` still proves an old token fails after rotation.
 - Browser guard: the RA03 suite asserts zero `403 ACCESS_DENIED` answers to Core POSTs in tests 6, 7, 10 and 12.
 
+## Finding W1 (web): a tab that waited for the lock could refresh a second time
+
+On 2026-12-26 a run of the browser suite failed in test 2: two tabs reloading at once refreshed twice, both with 200.
+The session survived; the second refresh was wasted.
+
+- **Cause, measured.** After waiting for the lock the second tab read the `localStorage` timestamp, but Chrome passes
+  the lock on before the first tab's write has reached the other renderer process. Two tabs ran the real client against
+  a stub Core in the installed Chrome 159, logging every read inside the lock. In each round with two refreshes the
+  second tab had read an old value, 0.3 to 0.9 ms after the first tab wrote the new one, which it then saw 0.5 to
+  1.3 ms later. In each round with one refresh in which both tabs took the lock it had read the new value.
+- **Fix.** Core is asked inside the lock, as described above, so the result does not depend on when the write arrives.
+
+| 200 rounds each | Rounds with two refreshes, before | after | Old value read inside the lock, before | after |
+| --- | --- | --- | --- | --- |
+| nothing added | 4 (an earlier run: 2) | 0 | 4 (2) | 7 |
+| 256 KB written to `localStorage` just before the timestamp | 199 | 0 | 199 | 199 |
+
+The second row makes Chrome's own delay longer, because at the natural rate 200 clean rounds would prove little. Old
+and new client ran side by side. Every tab stayed signed in in every round. The reproduction is not in the repository.
+
+The RA05 browser acceptance then passed 29 of 29 against the real stack (RA03 18, RA04 6, RA05 5). Its single run of
+test 2 would usually pass without the fix as well; the table is the evidence for the fix.
+
 ## Verification
 
-- Unit tests (Node's built-in runner, type stripping): `client.test.ts` 41 (CSRF single-flight and invalidation,
-  stale-token retry once, five concurrent 401s → one refresh, refresh by another tab → none, refresh 401 → one
-  sign-out and no loop, `/auth/*` never refreshes, the auth hint, remote sign-out routed to its own handler),
+- Unit tests (Node's built-in runner, type stripping): `client.test.ts` 47 (CSRF single-flight and invalidation,
+  stale-token retry once, five concurrent 401s → one refresh, refresh by another tab → none, also when its
+  timestamp has not arrived, a failed question to Core → no refresh and no sign-out, refresh 401 → one sign-out and no
+  loop, `/auth/*` never refreshes, the auth hint, remote sign-out routed to its own handler),
   `scoped.test.ts` 6, `identity.test.ts` 3.
 - Real stack (RA03 browser suite, see [RA03.5](web-hardening-ra03-5.md)): test 1 login through the UI and `/me` in
   the header; test 2 two tabs with the access cookie removed reload at once → exactly one `POST /auth/refresh`, both
